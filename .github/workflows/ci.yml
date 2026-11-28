@@ -1,0 +1,285 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend · React and TypeScript
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Compile TypeScript and build Vite application
+        run: npm run build
+
+  backend:
+    name: Backend · ASP.NET Core
+    runs-on: ubuntu-latest
+    env:
+      NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET SDK 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.NUGET_PACKAGES }}
+          key: nuget-${{ runner.os }}-${{ hashFiles('server/**/*.csproj') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Restore backend
+        run: dotnet restore server/UniversityDemo.Api.csproj
+
+      - name: Build backend
+        run: dotnet build server/UniversityDemo.Api.csproj --configuration Release --no-restore
+
+      - name: Run discovered .NET test projects
+        shell: bash
+        run: |
+          mapfile -t test_projects < <(find . -type f \( -name '*Tests.csproj' -o -name '*Test.csproj' \) -not -path '*/bin/*' -not -path '*/obj/*' | sort)
+          if (( ${#test_projects[@]} == 0 )); then
+            echo 'No .NET test projects are currently present.'
+            exit 0
+          fi
+          for project in "${test_projects[@]}"; do
+            dotnet test "$project" --configuration Release
+          done
+
+  production-validation:
+    name: Production scripts and configuration
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Parse deployment PowerShell with Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $failures = [System.Collections.Generic.List[string]]::new()
+          Get-ChildItem -LiteralPath production/scripts -Filter '*.ps1' -File | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+            foreach ($parseError in $errors) {
+              $failures.Add("$($_.Name): $($parseError.Message)")
+            }
+          }
+          if ($failures.Count -gt 0) {
+            throw ($failures -join [Environment]::NewLine)
+          }
+
+      - name: Validate deployment JSON and XML
+        shell: powershell
+        run: |
+          Get-Content -LiteralPath server/appsettings.Production.json -Raw | ConvertFrom-Json | Out-Null
+          Get-ChildItem -LiteralPath production/iis -Filter '*.config' -File | ForEach-Object {
+            try {
+              [xml](Get-Content -LiteralPath $_.FullName -Raw) | Out-Null
+            }
+            catch {
+              throw "XML no válido en $($_.Name): $($_.Exception.Message)"
+            }
+          }
+
+      - name: Run offline production safeguards
+        shell: powershell
+        run: |
+          $settings = Get-Content -LiteralPath server/appsettings.Production.json -Raw | ConvertFrom-Json
+          if ($settings.AllowedHosts -ne '*') {
+            throw 'appsettings.Production.json contiene un host fijo.'
+          }
+
+          $frontendConfig = Get-Content -LiteralPath production/iis/frontend.web.config -Raw
+          if ($frontendConfig -notmatch '<set\s+name="HTTP_X_FORWARDED_HOST"\s+value="\{HTTP_HOST\}"\s*/>') {
+            throw 'IIS no conserva el host público en X-Forwarded-Host.'
+          }
+
+          $program = Get-Content -LiteralPath server/Program.cs -Raw
+          if ($program -notmatch 'KnownProxies\.Add\(IPAddress\.Loopback\)' -or
+              $program -notmatch 'Production:PublicOrigin debe ser un origen HTTPS') {
+            throw 'Falta la validación del proxy confiable o del origen público HTTPS.'
+          }
+
+          $migrationRunner = Get-Content -LiteralPath production/scripts/Invoke-DatabaseMigrations.ps1 -Raw
+          if ($migrationRunner -notmatch '2026-12-04-private-document-storage\.sql') {
+            throw 'La migración de almacenamiento privado no está incluida.'
+          }
+          if ($migrationRunner -match '(?m)^\s*[''"](?:demo-seed|monsterasp-seed-demo)\.sql[''"]') {
+            throw 'La lista de producción contiene un seed de demostración.'
+          }
+
+          $portableFiles = @(
+            Get-ChildItem -LiteralPath production/scripts -Filter '*.ps1' -File
+            Get-ChildItem -LiteralPath production/sql -Filter '*.sql' -File
+            Get-ChildItem -LiteralPath production/iis -Filter '*.config' -File
+            Get-Item -LiteralPath production/.env.production.example
+            Get-Item -LiteralPath server/appsettings.Production.json
+          )
+          $forbidden = 'SERVER-PRUEBA|fancy-trough-matrimony|ngrok-free\.dev|C:\\Users\\|OneDrive'
+          foreach ($file in $portableFiles) {
+            if ((Get-Content -LiteralPath $file.FullName -Raw) -match $forbidden) {
+              throw "Configuración específica de un entorno en $($file.FullName)."
+            }
+          }
+
+      - name: Validate Bash scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' script; do
+            bash -n "$script"
+          done < <(find scripts -type f -name '*.sh' -print0)
+
+  package-windows:
+    name: Windows IIS update package
+    needs:
+      - frontend
+      - backend
+      - production-validation
+    runs-on: windows-latest
+    env:
+      NUGET_PACKAGES: ${{ github.workspace }}\.nuget\packages
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Set up .NET SDK 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache NuGet packages for win-x64 publication
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.NUGET_PACKAGES }}
+          key: nuget-windows-win-x64-${{ hashFiles('server/**/*.csproj') }}
+          restore-keys: |
+            nuget-windows-win-x64-
+
+      - name: Build release with the production script
+        shell: powershell
+        run: |
+          .\production\scripts\Build-Release.ps1 `
+            -SourceRoot $env:GITHUB_WORKSPACE `
+            -OutputRoot (Join-Path $env:RUNNER_TEMP 'LCGroup-release') `
+            -CommitSha $env:GITHUB_SHA `
+            -RunNumber $env:GITHUB_RUN_NUMBER
+
+      - name: Validate, compress and hash package
+        id: package
+        shell: powershell
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          $releaseRoot=Join-Path $env:RUNNER_TEMP 'LCGroup-release'
+          $required=@(
+            'Web\index.html','Web\web.config',
+            'API\UniversityDemo.Api.dll','API\UniversityDemo.Api.deps.json',
+            'API\UniversityDemo.Api.runtimeconfig.json','API\web.config',
+            'manifest.json','release.json'
+          )
+          foreach($relative in $required){
+            $path=Join-Path $releaseRoot $relative
+            if(-not(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0){
+              throw "Paquete incompleto: $relative"
+            }
+          }
+
+          $topDirectories=@(Get-ChildItem -LiteralPath $releaseRoot -Directory | ForEach-Object Name)
+          if($topDirectories.Count -ne 2 -or $topDirectories -notcontains 'Web' -or $topDirectories -notcontains 'API'){
+            throw 'La raíz del paquete debe contener únicamente las carpetas Web y API.'
+          }
+
+          $manifest=[object[]](Get-Content -LiteralPath (Join-Path $releaseRoot 'manifest.json') -Raw | ConvertFrom-Json)
+          if($manifest.Count -eq 0){throw 'manifest.json está vacío.'}
+          $manifestPaths=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+          $releasePrefix=[IO.Path]::GetFullPath($releaseRoot).TrimEnd('\')+'\'
+          foreach($entry in $manifest){
+            if([string]::IsNullOrWhiteSpace([string]$entry.Path) -or [string]$entry.Sha256 -notmatch '^[0-9A-Fa-f]{64}$'){
+              throw 'manifest.json contiene una entrada inválida.'
+            }
+            $file=[IO.Path]::GetFullPath((Join-Path $releaseRoot ([string]$entry.Path)))
+            if(-not$file.StartsWith($releasePrefix,[StringComparison]::OrdinalIgnoreCase) -or -not(Test-Path -LiteralPath $file -PathType Leaf)){
+              throw "Ruta inválida o ausente en manifest.json: $($entry.Path)"
+            }
+            if(-not$manifestPaths.Add($file)){throw "Entrada duplicada en manifest.json: $($entry.Path)"}
+            if((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $entry.Sha256){
+              throw "Hash inválido en manifest.json: $($entry.Path)"
+            }
+          }
+          $packagedFiles=@(Get-ChildItem -LiteralPath $releaseRoot -Recurse -File | Where-Object Name -ne 'manifest.json')
+          if($packagedFiles.Count -ne $manifestPaths.Count){throw 'El manifiesto no cubre todos los archivos del paquete.'}
+
+          $forbiddenFiles=@(Get-ChildItem -LiteralPath $releaseRoot -Recurse -File | Where-Object {
+            $_.Name -match '^\.env(?:\.|$)|\.(?:pfx|p12|pem|key|bak|trn|bacpac|dacpac|uploading)$' -or
+            $_.FullName -match '[\\/](?:Backups|Documents|private-documents)[\\/]'
+          })
+          if($forbiddenFiles.Count -gt 0){throw "El paquete contiene archivos prohibidos: $($forbiddenFiles.FullName -join ', ')"}
+
+          $productionSettings=Get-Content -LiteralPath (Join-Path $releaseRoot 'API\appsettings.Production.json') -Raw | ConvertFrom-Json
+          if($null -ne $productionSettings.ConnectionStrings -or $null -ne $productionSettings.WebPush -or $null -ne $productionSettings.Production){
+            throw 'appsettings.Production.json contiene configuración que debe inyectarse externamente.'
+          }
+          $portableText=(Get-ChildItem -LiteralPath $releaseRoot -Recurse -File -Include '*.json','*.config','*.xml' | ForEach-Object {Get-Content -LiteralPath $_.FullName -Raw}) -join "`n"
+          if($portableText -match 'SERVER-PRUEBA|fancy-trough-matrimony|ngrok-free\.dev|C:\\Users\\|OneDrive'){
+            throw 'El paquete contiene una dependencia de un entorno específico.'
+          }
+
+          $shortSha=$env:GITHUB_SHA.Substring(0,12).ToLowerInvariant()
+          $packageId="LCGroup-PR$env:PR_NUMBER-run$env:GITHUB_RUN_NUMBER-$shortSha"
+          $artifactDirectory=Join-Path $env:RUNNER_TEMP 'LCGroup-artifact'
+          New-Item -ItemType Directory -Path $artifactDirectory -Force | Out-Null
+          $zipPath=Join-Path $artifactDirectory "$packageId.zip"
+          Compress-Archive -Path (Join-Path $releaseRoot '*') -DestinationPath $zipPath -CompressionLevel Optimal
+          $zipHash=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$zipHash  $packageId.zip" | Set-Content -LiteralPath "$zipPath.sha256" -Encoding ASCII
+          "package_id=$packageId" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "artifact_directory=$artifactDirectory" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Upload validation package
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.package_id }}
+          path: ${{ steps.package.outputs.artifact_directory }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          include-hidden-files: false

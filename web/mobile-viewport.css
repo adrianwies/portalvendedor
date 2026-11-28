@@ -1,0 +1,113 @@
+@media (max-width: 800px) {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  body {
+    position: fixed;
+    inset: 0;
+    touch-action: pan-x pan-y;
+  }
+
+  .airy-app.top-layout {
+    width: 100%;
+    height: 100dvh;
+    min-height: 0 !important;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .top-navigation {
+    position: relative !important;
+    top: auto !important;
+    flex: 0 0 68px;
+    min-height: 68px;
+  }
+
+  .top-main {
+    flex: 1 1 auto;
+    min-height: 0 !important;
+    height: auto;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .login {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100dvh;
+    min-height: 0 !important;
+    padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  .login form {
+    width: min(390px, 100%) !important;
+    max-height: calc(100dvh - 32px);
+    margin: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .compact-backdrop,
+  .picker-backdrop,
+  .record-picker-backdrop,
+  .entity-backdrop,
+  .review-backdrop {
+    height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+}
+
+/* Comportamiento fluido común para tablet, laptop y pantallas estrechas. */
+@media (max-width: 1200px) {
+  .top-main > section:not(.settings-page) {
+    width: min(100%, calc(100% - 24px));
+    margin-inline: auto;
+  }
+  .compact-editor,.review-dialog,.entity-dialog,.workflow-modal {
+    max-width: calc(100vw - 24px);
+  }
+  .list-tools,.entity-tools,.stock-list-tools {
+    flex-wrap: wrap;
+  }
+  .list-tools > *,.entity-tools > *,.stock-list-tools > * {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 800px) {
+  .top-main > section:not(.settings-page) {
+    width: 100%;
+  }
+  .compact-table,.entity-card,.orders-card,.stock-card,.list-card {
+    max-width: 100%;
+    min-width: 0;
+  }
+  .compact-table-scroll,.table-scroll,.dialog-table,.correction-table-wrap {
+    max-width: 100%;
+    overscroll-behavior-inline: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .review-dialog,.entity-dialog,.compact-editor {
+    width: 100vw!important;
+    max-width: 100vw!important;
+    max-height: 100dvh!important;
+    border-radius: 0!important;
+  }
+  .notification-panel,.account-dropdown,.order-more-menu {
+    max-width: calc(100vw - 20px)!important;
+  }
+}

@@ -1,0 +1,21 @@
+# Normalizar archivos de texto
+* text=auto
+
+
+# Scripts ejecutados en Linux
+*.sh text eol=lf
+
+
+# Scripts ejecutados en Windows
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+
+# Configuraciones y codigo multiplataforma
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.cs text eol=lf
