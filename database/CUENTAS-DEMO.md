@@ -9,6 +9,7 @@ Credenciales exclusivas para la base ficticia creada por `demo-schema.sql` y `de
 | `alfredo` | `DemoApprover#2026!` | Aprobador | Primera aprobación |
 | `creditos` | `DemoApprover#2026!` | Aprobador | Aprobación de créditos |
 | `facturacion` | `DemoBilling#2026!` | Facturación | Funciones de facturación permitidas |
+| `almacen` | `DemoWarehouse#2026!` | Almacén | Preparación, despacho, entrega y correcciones de almacén |
 
 ## Instalación en MonsterASP.NET
 

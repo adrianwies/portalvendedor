@@ -1,0 +1,2 @@
+.st-module .st-matrix th:not(:first-child),.st-module .st-matrix td{min-width:145px}.st-module .st-matrix thead th button{max-width:138px}.st-module .st-matrix th:last-child,.st-module .st-matrix td:last-child{min-width:92px}
+@media(max-width:700px){.st-module .st-matrix th:not(:first-child),.st-module .st-matrix td{min-width:120px}.st-module .st-matrix thead th button{max-width:114px}}

@@ -1,0 +1,2 @@
+.st-module{--surface:var(--bi-bg);--border:var(--bi-border);--text:var(--bi-text);--muted:var(--bi-muted);--primary:var(--bi-blue);--background:var(--bi-soft)}
+.bi-page:has(.st-module) .bi-heading{display:none}

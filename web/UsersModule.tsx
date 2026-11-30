@@ -34,7 +34,7 @@ export function UsersModule() {
         <div>
           <span>SEGURIDAD</span>
           <h1>Usuarios y accesos</h1>
-          <p>Crea cuentas para vendedores y consulta su actividad comercial.</p>
+          <p>Administra perfiles de ventas, aprobaciones, facturación y almacén.</p>
         </div>
         <div>
           <button className="primary-action" onClick={() => setEditing({})}>＋ Nuevo usuario</button>
@@ -224,6 +224,7 @@ function UserForm({ user, close, saved }: { user?: any; close: () => void; saved
               <option value="Seller">Vendedor</option>
               <option value="Approver">Aprobador de pedidos</option>
               <option value="Billing">Facturación</option>
+              <option value="Warehouse">Almacén</option>
               <option value="Admin">Administrador</option>
             </select>
           </label>

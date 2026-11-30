@@ -11,3 +11,4 @@ html[data-theme="dark"] .order-date-filter{border-color:#384047;background:#171a
 @media(max-width:1180px){.list-tools:has(.order-date-filter){align-items:stretch!important;flex-direction:column!important}.list-tools:has(.order-date-filter) .search-box{width:100%!important;max-width:none!important}.list-tools:has(.order-date-filter) .order-filters{width:100%}}
 @media(max-width:800px){.order-date-filter{width:100%;display:grid;grid-template-columns:1fr 1fr auto;gap:5px}.order-date-filter label{min-width:0;grid-template-columns:1fr;gap:1px;padding:2px 4px}.order-date-filter input{font-size:16px!important}.clear-date-filter{align-self:end;margin-bottom:4px}}
 @media(max-width:430px){.order-date-filter{grid-template-columns:1fr 1fr}.clear-date-filter{grid-column:1/-1;width:100%!important;margin:0}.clear-date-filter::after{content:" Limpiar fechas";font-size:9px}}
+.status-pill.in-correction{background:#fff1cf;color:#8a5a00;border-color:#efd28b}

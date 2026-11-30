@@ -28,7 +28,7 @@ IF NOT EXISTS(SELECT 1 FROM dbo.Users WHERE UserName=N'creditos')
 IF NOT EXISTS(SELECT 1 FROM dbo.Users WHERE UserName=N'facturacion')
  INSERT dbo.Users(UserName,PasswordHash,Role,Active,SellerCode,ApprovalArea) VALUES(N'facturacion',N'dsfHF40L1BMFgVxh8kgF1g==.Kh32ZWTb/G3vQ0Hao8WwLjwW0M7WXriFk2U1UTA11Pc=',N'Billing',1,NULL,NULL);
 
-INSERT dbo.Users(UserName,PasswordHash,Role,Active) VALUES(N'almacen',N'gra6tYBXqJortn/xkCiWYw==.gLWKf7fEQbM7djYp7xA5jwPno5I+R+cH+CvmA69retY=',N'Warehouse',1);
+INSERT dbo.Users(UserName,PasswordHash,Role,Active) VALUES(N'almacen',N'hNkyjcXzuhB+zYuy0lTWug==.jZx0HfyFwci6alXPDLB4uWEEzkrCmvgye9vz2mmG/1Q=',N'Warehouse',1);
 
 MERGE dbo.Sellers AS t USING(VALUES
  ('VEND-001',N'Vendedor 1',N'Vinos'),('VEND-002',N'Vendedor 2',N'Vinos'),('VEND-003',N'Vendedor 3',N'Vinos'),

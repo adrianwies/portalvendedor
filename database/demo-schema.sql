@@ -21,7 +21,7 @@ IF OBJECT_ID(N'dbo.Users',N'U') IS NULL CREATE TABLE dbo.Users(
  SellerCode varchar(30) NULL,ApprovalArea varchar(20) NULL,FirstName nvarchar(100) NULL,LastName nvarchar(100) NULL,
  Email nvarchar(180) NULL,Phone nvarchar(40) NULL,CreatedAt datetime2(0) NOT NULL CONSTRAINT DF_Users_CreatedAt DEFAULT SYSUTCDATETIME(),
  NormalizedUserName AS UPPER(LTRIM(RTRIM(UserName))) PERSISTED,
- CONSTRAINT CK_Users_Role_Demo CHECK(Role IN('Admin','Seller','Approver','Billing')));
+ CONSTRAINT CK_Users_Role_Demo CHECK(Role IN('Admin','Seller','Approver','Billing','Warehouse')));
 
 IF OBJECT_ID(N'dbo.Products',N'U') IS NULL CREATE TABLE dbo.Products(
  Code varchar(30) CONSTRAINT PK_Products PRIMARY KEY,Description nvarchar(250) NOT NULL,

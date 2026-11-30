@@ -15,7 +15,7 @@ $ordered=@(
   '2026-11-25-invoices-rejections.sql','2026-11-26-approval-workflow.sql','2026-11-27-order-corrections.sql',
   '2026-11-28-delivery-corrections.sql','2026-11-29-mixed-order-quantities.sql','2026-11-30-seller-correction-flow.sql',
   '2026-12-01-delivery-evidence.sql','2026-12-02-user-profile.sql','2026-12-03-notification-settings.sql',
-  '2026-12-04-private-document-storage.sql','2026-12-05-unmet-demand.sql'
+  '2026-12-04-private-document-storage.sql','2026-12-05-unmet-demand.sql','2026-12-06-correction-demand.sql','2026-12-07-monthly-sales-tracking.sql','2026-12-08-sales-tracking-groups.sql','2026-12-09-repair-sales-tracking-groups.sql'
 )
 if($ordered -contains 'demo-seed.sql' -or $ordered -contains 'monsterasp-seed-demo.sql'){throw 'La lista de producción contiene un seed prohibido.'}
 if($RequireEmptyDatabase){

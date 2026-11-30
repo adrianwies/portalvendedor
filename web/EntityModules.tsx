@@ -253,10 +253,10 @@ export function StockModule({ role }: { role: string }) {
         </div>
         <div className="stock-table-wrap">
           <table className="stock-table">
-            <thead><tr><th>Código</th><th>Producto</th><th>Size</th><th>Pack</th><th>PERSEO</th><th>TOTAL</th><th>Actualizado (Lima)</th></tr></thead>
+            <thead><tr><th>Código</th><th>Marca</th><th>Producto</th><th>Size</th><th>Pack</th><th>PERSEO</th><th>TOTAL</th><th>Actualizado (Lima)</th></tr></thead>
             <tbody>
               {visible.map((x) => <tr key={x.code}>
-                <td><b>{x.code}</b></td><td>{x.description}</td><td>{x.size || "—"}</td><td>{x.pack}</td>
+                <td><b>{x.code}</b></td><td><span className="active-chip">{x.brand || "SIN MARCA"}</span></td><td>{x.description}</td><td>{x.size || "—"}</td><td>{x.pack}</td>
                 <td><span className={`stock-level ${x.stockUnits > 0 ? "positive" : "empty"}`}>{stockDisplay(x)}</span></td>
                 <td>{Number(x.totalStock).toLocaleString("es-PE", { maximumFractionDigits: 3 })}</td>
                 <td>{new Date(x.updatedAt).toLocaleString("es-PE", { dateStyle: "short", timeStyle: "short", timeZone: "America/Lima" })}</td>
@@ -271,7 +271,7 @@ export function StockModule({ role }: { role: string }) {
         <div className="entity-dialog stock-import-dialog" role="dialog" aria-modal="true" aria-labelledby="stock-import-title">
           <header><div><h2 id="stock-import-title">Importar stock</h2><p>Reemplaza el inventario vigente utilizando el archivo Excel oficial.</p></div><button aria-label="Cerrar" disabled={busy} onClick={() => setImportOpen(false)}>×</button></header>
           <div className="stock-import-body">
-            <div className="stock-import-note"><strong>Columnas requeridas</strong><span>Código, Descripción, Size, Pack, PERSEO y TOTAL. PERSEO se utiliza como stock vendible.</span></div>
+            <div className="stock-import-note"><strong>Columnas requeridas</strong><span>Código, Marca, Descripción, Size, Pack, PERSEO y TOTAL. La marca se normaliza en mayúsculas; PERSEO se utiliza como stock vendible.</span></div>
             <label className="stock-file-picker"><span>Archivo Excel</span><input type="file" accept=".xlsx" onChange={(e) => { setFile(e.target.files?.[0]); setError(""); }}/><small>{file ? file.name : "Selecciona un archivo .xlsx"}</small></label>
             {error && <div className="stock-error">{error}</div>}
           </div>

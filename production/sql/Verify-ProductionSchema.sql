@@ -1,6 +1,8 @@
 SET NOCOUNT ON;
 IF OBJECT_ID(N'dbo.UnmetDemand',N'U') IS NULL THROW 51020,'Falta dbo.UnmetDemand.',1;
 IF COL_LENGTH(N'dbo.Products',N'Brand') IS NULL OR COL_LENGTH(N'dbo.Products',N'Family') IS NULL THROW 51021,'Faltan atributos de clasificación de producto.',1;
+IF COL_LENGTH(N'dbo.UnmetDemand',N'Pack') IS NULL THROW 51022,'Falta el factor de conversión histórico en demanda no atendida.',1;
+IF COL_LENGTH(N'dbo.OrderCorrectionRequests',N'ReasonType') IS NULL THROW 51023,'Falta el tipo de motivo en correcciones.',1;
 DECLARE @missing nvarchar(max)=N'';
 DECLARE @required TABLE(Name sysname NOT NULL PRIMARY KEY);
 INSERT @required(Name) VALUES
@@ -8,7 +10,8 @@ INSERT @required(Name) VALUES
 ('Notifications'),('NotificationReads'),('NotificationRecipients'),('NotificationPreferences'),('PushDevices'),
 ('NotificationDeliveries'),('OrderApprovals'),('OrderFulfillmentEvents'),('OrderInvoices'),('OrderRejections'),
 ('OrderApprovalEvents'),('OrderItemChanges'),('OrderCorrectionRequests'),('OrderDeliveryRejections'),
-('OrderDeliveryEvidence'),('NotificationUserSettings');
+('OrderDeliveryEvidence'),('NotificationUserSettings'),('SalesTrackingPeriods'),('SalesTrackingGroups'),
+('SalesTrackingGroupCodes'),('SalesTrackingGroupEntries'),('SalesTrackingGroupAudit');
 SELECT @missing=STRING_AGG(QUOTENAME(r.Name),N', ')
 FROM @required r
 WHERE OBJECT_ID(N'dbo.'+r.Name,N'U') IS NULL;
