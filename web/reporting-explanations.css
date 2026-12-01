@@ -1,0 +1,41 @@
+.bi-card > header p {max-width:70ch;font-size:9px;line-height:1.4}
+
+.bi-card > header p strong,
+.bi-figure-caption strong {
+  color: var(--bi-text);
+  font-weight: 800;
+}
+
+.bi-columns {
+  height: auto;
+  min-height: 190px;
+}
+
+.bi-figure-caption{display:none}
+
+.bi-section-heading {
+  margin: 26px 0 10px;
+  padding-top: 18px;
+  border-top: 1px solid var(--bi-border);
+}
+
+.bi-section-heading span {
+  color: var(--bi-blue);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .13em;
+}
+
+.bi-section-heading h2 {
+  margin: 4px 0;
+  color: var(--bi-text);
+  font-size: 18px;
+}
+
+.bi-section-heading p {
+  margin: 0;
+  color: var(--bi-muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+

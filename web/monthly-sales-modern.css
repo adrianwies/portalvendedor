@@ -1,0 +1,257 @@
+.st-module {
+  gap: 16px;
+  padding: 4px 0 28px;
+}
+
+.st-module {
+  width: calc(100vw - 136px) !important;
+  max-width: none !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+}
+
+.bi-page:not(.bi-side-collapsed) .st-module {
+  width: calc(100vw - 298px) !important;
+}
+
+.st-header {
+  align-items: flex-end;
+  gap: 24px;
+  padding: 14px 4px 8px;
+}
+
+.st-title {
+  gap: 13px;
+}
+
+.st-title > i {
+  display: none;
+}
+
+.st-title > i {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+}
+
+.st-title svg {
+  width: 23px;
+  height: 23px;
+}
+
+.st-title h2 {
+  font-size: clamp(20px, 1.7vw, 26px);
+  line-height: 1.15;
+}
+
+.st-title p {
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.st-controls {
+  gap: 10px;
+}
+
+.st-controls label {
+  gap: 6px;
+  font-size: 11px;
+}
+
+.st-controls select,
+.st-controls input,
+.st-controls button {
+  height: 42px;
+  min-height: 42px !important;
+  padding: 0 13px !important;
+  border-radius: 10px !important;
+  font-size: 12px !important;
+}
+
+.st-controls select {min-width: 118px}
+.st-controls input {width: 148px}
+.st-controls button {gap: 8px;font-weight: 750}
+.st-controls button svg {width: 16px;height: 16px}
+.st-controls button.primary {min-width: 108px}
+.st-controls button.period {width: 42px}
+
+.st-area-filters {
+  min-height: 58px;
+  gap: 24px;
+  padding: 12px 16px;
+  border-radius: 13px;
+  font-size: 11px;
+  box-shadow: 0 5px 18px #173b680a;
+}
+
+.st-area-filters > b {font-size: 11px}
+.st-area-filters label {gap: 8px;font-size: 12px}
+.st-area-filters > span {font-size: 10px;line-height: 1.4}
+.st-area-filters svg {width: 14px;height: 14px}
+
+.st-matrix {
+  padding: 16px;
+  border-radius: 16px;
+  box-shadow: 0 10px 28px #173b6812;
+}
+
+.st-matrix > h3 {
+  gap: 8px;
+  margin: 0 2px 13px;
+  font-size: 14px;
+  letter-spacing: -.01em;
+}
+
+.st-matrix > h3 svg {width: 17px;height: 17px}
+
+.st-matrix > div {
+  max-height: 520px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  scrollbar-color: color-mix(in srgb,var(--muted) 55%,transparent) transparent;
+  scrollbar-width: thin;
+}
+
+.st-matrix table {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+}
+
+.st-module .st-matrix th:not(:first-child),
+.st-module .st-matrix td {
+  min-width: 174px;
+}
+
+.st-matrix th,
+.st-matrix td {
+  height: 48px;
+  padding: 8px 12px;
+  border-right: 1px solid color-mix(in srgb,var(--border) 65%,transparent);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.st-matrix thead th {
+  height: 56px;
+  padding: 9px 12px;
+  background: color-mix(in srgb,var(--primary) 82%,#15304b);
+  font-size: 11px;
+  letter-spacing: .025em;
+}
+
+.st-module .st-matrix thead th button {
+  max-width: 160px;
+  font-size: 12px;
+  line-height: 1.25;
+}
+
+.st-matrix thead th button small {
+  margin-top: 4px;
+  font-size: 9px;
+}
+
+.st-matrix th:first-child {
+  min-width: 238px;
+  width: 238px;
+}
+
+.st-matrix th:last-child,
+.st-matrix td:last-child {
+  min-width: 125px;
+}
+
+.st-matrix tbody th {
+  gap: 11px;
+  padding-left: 14px;
+}
+
+.st-matrix tbody th > i {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  background: color-mix(in srgb,var(--row-accent,#2879c6) 12%,transparent);
+}
+
+.st-matrix tbody th svg {width: 15px;height: 15px}
+.st-matrix tbody th span {font-size: 11px;line-height: 1.25}
+.st-matrix tbody th small {margin-top: 3px;font-size: 9px;line-height: 1.25}
+.st-matrix tbody td > span,.st-matrix tbody td strong {font-size: 13px;font-weight: 800}
+
+.st-input {
+  min-height: 34px;
+  border-radius: 8px;
+}
+
+.st-input input {
+  height: 34px !important;
+  min-height: 34px !important;
+  padding: 0 10px !important;
+  font-size: 12px !important;
+  font-weight: 750;
+}
+
+.st-editable-value .st-input {
+  border: 1px solid color-mix(in srgb,var(--muted) 45%,var(--border));
+  background: color-mix(in srgb,var(--surface) 88%,var(--background));
+}
+
+.st-editable-value .st-input:hover,
+.st-editable-value .st-input:focus-within {
+  border-color: var(--primary);
+  background: var(--surface);
+}
+
+.st-bottom {gap: 14px}
+.st-bottom article {min-height: 118px;padding: 16px 18px;border-radius: 14px}
+.st-bottom h3 {margin-bottom: 11px;font-size: 13px}
+.st-bottom h3 svg {width: 16px;height: 16px}
+.st-bottom ul {gap: 6px;padding-left: 18px;font-size: 10px;line-height: 1.4}
+.st-summary > div > span {gap: 7px;padding: 8px 16px;font-size: 10px;line-height: 1.35}
+.st-summary span svg {width: 15px;height: 15px}
+.st-summary b {margin-top: 8px;font-size: 20px}
+
+html[data-theme="dark"] .st-matrix thead th {
+  background: #164c72;
+}
+
+html[data-theme="dark"] .st-editable-value .st-input {
+  background: #111a20;
+  border-color: #536674;
+}
+
+@media(max-width:1100px) {
+  .st-header {align-items:stretch;flex-direction:column}
+  .st-header .st-title {min-width:0}
+  .st-header .st-controls {width:100%;margin-left:0;justify-content:flex-start;flex-wrap:wrap}
+  .st-module .st-matrix th:not(:first-child),.st-module .st-matrix td {min-width:155px}
+  .st-matrix th:first-child {min-width:215px;width:215px}
+}
+
+@media(max-width:700px) {
+  .st-module,.bi-page:not(.bi-side-collapsed) .st-module {width:100%!important;margin-left:0!important}
+  .st-module {gap:12px}
+  .st-title > i {width:38px;height:38px}
+  .st-title h2 {font-size:20px}
+  .st-title p {font-size:11px}
+  .st-controls {display:grid;grid-template-columns:1fr 1fr}
+  .st-controls label,.st-controls button {width:100%}
+  .st-controls label:nth-child(3) {grid-column:span 2}
+  .st-controls select,.st-controls input {width:100%;min-width:0}
+  .st-area-filters {align-items:flex-start;gap:12px}
+  .st-area-filters > b,.st-area-filters > span {width:100%}
+  .st-matrix {padding:11px;border-radius:13px}
+  .st-matrix > div {max-height:440px}
+  .st-module .st-matrix th:not(:first-child),.st-module .st-matrix td {min-width:138px}
+  .st-matrix th:first-child {min-width:184px;width:184px}
+  .st-matrix th,.st-matrix td {height:45px;padding:7px 9px}
+  .st-matrix tbody th > i {display:none}
+  .st-matrix tbody th span {font-size:10px;white-space:normal}
+  .st-matrix tbody th small {font-size:8px}
+  .st-bottom {grid-template-columns:1fr}
+  .st-summary > div {grid-template-columns:1fr}
+}
+

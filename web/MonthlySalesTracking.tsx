@@ -7,6 +7,7 @@ import "./sales-tracking-columns.css";
 import "./sales-tracking-interactions.css";
 import "./sales-tracking-visual-fixes.css";
 import "./sales-tracking-header-fixes.css";
+import "./monthly-sales-modern.css";
 
 type Row={code:string;name:string;division:string;quota:number;confirmed:number;opportunity:number;noOrders:number;projected:number;projectedVsQuota:number|null;actualToDate:number;reachVsQuota:number|null;priorYearToDate:number;priorYearDifference:number|null;priorYearMonth:number;quotaVsPriorYear:number|null;projectedVsPriorYear:number|null;updatedAt:string|null;updatedBy:string;system?:boolean;issue?:boolean;mine?:boolean};
 type Data={period:{status:string};permissions:{canSeeAll:boolean;isAdmin:boolean;canManageQuota:boolean;canClose:boolean;canReopen:boolean};rows:Row[];totals:Row;issues:{unassignedCodes:number;unassignedAmount:number;codes:string}};
