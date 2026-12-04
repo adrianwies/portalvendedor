@@ -74,10 +74,12 @@ New-Item -ItemType Directory -Path $outputParent -Force | Out-Null
 $stagingRoot=Join-Path $outputParent ('.release-staging-'+[Guid]::NewGuid().ToString('N'))
 $webOutput=Join-Path $stagingRoot 'Web'
 $apiOutput=Join-Path $stagingRoot 'API'
+$backupToolsOutput=Join-Path $stagingRoot 'Tools\Backup'
 $completed=$false
 
 try {
-    New-Item -ItemType Directory -Path $webOutput,$apiOutput -Force | Out-Null
+    New-Item -ItemType Directory -Path $webOutput,$apiOutput,$backupToolsOutput -Force | Out-Null
+    Copy-Item -Path (Join-Path $sourcePath 'production\backup\*') -Destination $backupToolsOutput -Recurse -Force
 
     Invoke-NativeCommand -FilePath $npm.Source -ArgumentList @('ci') -WorkingDirectory $webSource -Description 'npm ci'
     Invoke-NativeCommand -FilePath $npm.Source -ArgumentList @('run','build') -WorkingDirectory $webSource -Description 'La compilación de React'

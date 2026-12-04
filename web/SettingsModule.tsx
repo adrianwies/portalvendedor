@@ -47,6 +47,9 @@ import {
 } from "lucide-react";
 import "./settings-module.css";
 import "./push-privacy.css";
+import "./settings-security.css";
+import { BackupMaintenance } from "./BackupMaintenance";
+import { RetailSettingsPanel } from "./RetailSettingsPanel";
 import {
   getThemePreference,
   setThemePreference,
@@ -356,7 +359,7 @@ export function SettingsModule({
                 <SettingsIcon name="CF" />
                 <b>Configuración</b>
               </div>
-              {settingsSections.filter((item) => item.id !== "preferences").map((item) => (
+              {settingsSections.filter((item) => item.id !== "preferences" && (item.id !== "maintenance" || user.role === "Admin")).map((item) => (
                 <button
                   key={item.id}
                   className={section === item.id ? "active" : ""}
@@ -621,30 +624,15 @@ export function SettingsModule({
               )}
               {section === "security" && (
                 <SettingsCard
-                  className="settings-security settings-full"
-                  icon="SE"
-                  title="Seguridad"
-                  description="Estado de la sesión autenticada."
+                  className="settings-security settings-security-session settings-full"
+                  icon="DI"
+                  title="Sesión"
+                  description="Finaliza tu sesión actual en el sistema."
                 >
-                  <div className="security-row">
-                    <div>
-                      <i />
-                      <span>
-                        <b>Sesión actual protegida</b>
-                        <small>
-                          Cookie segura sin acceso desde JavaScript.
-                        </small>
-                      </span>
-                    </div>
-                    <button className="danger-outline" onClick={onLogout}>
-                      Cerrar esta sesión
-                    </button>
-                  </div>
-                  <p className="security-note">
-                    El backend actual no permite administrar otras sesiones ni
-                    cambiar la contraseña de forma segura desde esta pantalla.
-                    Por eso no se muestran controles sin funcionamiento real.
-                  </p>
+                  <button className="security-logout-button" onClick={onLogout}>
+                    <LogOut aria-hidden="true" />
+                    Cerrar sesión
+                  </button>
                 </SettingsCard>
               )}
               {section === "integrations" && (
@@ -664,36 +652,10 @@ export function SettingsModule({
                 </SystemInfoCard>
               )}
               {section === "parameters" && (
-                <SystemInfoCard
-                  icon="PA"
-                  title="Parámetros generales"
-                  description="Valores administrados por los módulos autorizados."
-                >
-                  <InfoRow
-                    title="Catálogos comerciales"
-                    text="Clientes, vendedores, productos y permisos se administran desde sus módulos correspondientes."
-                  />
-                  <InfoRow
-                    title="Protección"
-                    text="No se muestran controles porque el backend actual no expone parámetros generales editables."
-                  />
-                </SystemInfoCard>
+                <RetailSettingsPanel isAdmin={user.role === "Admin"} />
               )}
               {section === "maintenance" && (
-                <SystemInfoCard
-                  icon="MA"
-                  title="Respaldo y mantenimiento"
-                  description="Estado del mantenimiento de la aplicación."
-                >
-                  <InfoRow
-                    title="Base de datos"
-                    text="Los respaldos se realizan desde SQL Server o el panel del proveedor de alojamiento."
-                  />
-                  <InfoRow
-                    title="Seguridad"
-                    text="La aplicación no descarga ni expone copias de seguridad desde el navegador."
-                  />
-                </SystemInfoCard>
+                <BackupMaintenance />
               )}
               {section === "about" && (
                 <SystemInfoCard
@@ -948,7 +910,7 @@ function SettingsHome({
 }) {
   const normalized = query.trim().toLocaleLowerCase("es");
   const userCard={id:"users",icon:"US",title:"Usuarios y permisos",description:"Gestiona usuarios, roles y accesos de la aplicación.",tone:"violet"};
-  const visibleSections = settingsSections.filter((item) => item.id !== "privacy" && item.id !== "preferences");
+  const visibleSections = settingsSections.filter((item) => item.id !== "privacy" && item.id !== "preferences" && (item.id !== "maintenance" || user.role === "Admin"));
   const cards: any[] = [
     visibleSections[0],
     ...(user.role === "Admin" ? [userCard] : []),

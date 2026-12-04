@@ -1,5 +1,6 @@
 ﻿import { formatLimaDate, formatLimaDateTime } from "./dateTime";
-import React, { Fragment, useEffect, useMemo, useState } from "react";
+import React, { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import "./fulfillment.css";
 import { HorizontalScroller } from "./HorizontalScroller";
 import "./orders-module.css";
@@ -8,6 +9,7 @@ import "./order-history.css";
 import "./order-approvals.css";
 import "./order-review.css";
 import { OrderEditor as OrderModal } from "./OrderEditor";
+import { RetailOrderImport } from "./RetailOrderImport";
 import { showToast } from "./Toast";
 import { printProfessionalOrder, saveProfessionalOrderPdf } from "./OrderDocument";
 
@@ -96,6 +98,8 @@ type Detail = {
 };
 type ApprovalAudit = { area: string; userName: string; decision: string; decidedAt: string; action?: string; reason?: string };
 type InvoiceAudit = { id:number;version:number;invoiceNumber:string;fileName:string;status:string;uploadedBy:string;createdAt:string;endedAt?:string;endReason?:string };
+type HistoricalDocument={sourceDataset:string;invoiceNumber:string;clientCode:string;sellerCode:string;saleDate:string;reasonCode:string;reasonDescription:string;clientName:string;lineCount:number;netAmountPEN:number;sellerName:string;area:string;readOnly:true;timeEstimated:true};
+type HistoricalDetail={invoiceNumber:string;clientCode:string;clientName:string;sellerCode:string;sellerName:string;createdAt:string;reasonCode:string;reasonDescription:string;total:number;readOnly:true;timeEstimated:true;items:{sourceRow:number;productCode:string;description:string;brand:string;area:string;quantity:number;amountPEN:number;uom:string;pack:number;boxes:number;units:number}[]};
 const approvalAuditLabel=(x:ApprovalAudit)=>({Approved:"Aprobado",Rejected:"Rechazado",Observed:"Observado",Cancelled:"Cancelado",Modified:"Modificado",Reset:"Reevaluación"}[x.decision]||x.decision);
 const fulfillmentLabels: Record<Order["fulfillmentStatus"], string> = {
   AwaitingBilling: "Aceptado",
@@ -168,6 +172,8 @@ export function OrdersModule({ user = { role: "Seller" } }: { user?: any }) {
   const [orders, setOrders] = useState<Order[]>([]),
     [query, setQuery] = useState(""),
     [open, setOpen] = useState(false),
+    [retailImportOpen, setRetailImportOpen] = useState(false),
+    [retailDraft, setRetailDraft] = useState<any>(),
     [users, setUsers] = useState<any[]>([]),
     [userFilter, setUserFilter] = useState(""),
     [statusFilter, setStatusFilter] = useState(""),
@@ -263,9 +269,10 @@ export function OrdersModule({ user = { role: "Seller" } }: { user?: any }) {
             Gestiona los pedidos de clientes y consulta su historial comercial.
           </p>
         </div>
-        {(user.role === "Admin" || user.role === "Seller") && <button className="primary-action" onClick={() => setOpen(true)}>
-          ＋ Nueva orden
-        </button>}
+        {(user.role === "Admin" || user.role === "Seller") && <div className="order-primary-actions">
+          <button className="secondary-action import-order-action" onClick={() => setRetailImportOpen(true)}>⇧ Importar pedido</button>
+          <button className="primary-action" onClick={() => {setRetailDraft(undefined);setOpen(true)}}>＋ Nueva orden</button>
+        </div>}
       </div>
       <div className="summary-row">
         <div className="summary-card">
@@ -385,6 +392,7 @@ export function OrdersModule({ user = { role: "Seller" } }: { user?: any }) {
           )}
         </HorizontalScroller>
       </div>
+      {(user.role==="Admin"||user.role==="Seller")&&<HistoricalDocuments/>}
       {detail&&!(user.role==="Billing"&&detail.correction)&&<DynamicOrderReview detail={detail} close={()=>setDetail(undefined)} decide={user.role==="Approver"&&detail.status==="Pending"&&!detail.currentUserDecision?async decision=>{if(decision==="Rejected"){setRejectTarget(detail.id);return}await decide(detail.id,decision);setDetail(undefined)}:undefined}/>}
       {detail&&(user.role==="Seller"||user.role==="Admin")&&detail.correction&&<CorrectionDecisionDialog detail={detail} close={()=>setDetail(undefined)} save={(decision,reason)=>decideCorrection(detail.id,decision,reason)}/>}
       {detail&&commercialEdit&&(user.role==="Seller"?<SellerEditDialog detail={detail} close={()=>setCommercialEdit(false)} save={saveSellerOrder}/>:<CommercialEditDialog detail={detail} close={()=>setCommercialEdit(false)} save={saveCommercialItems}/>)}
@@ -395,16 +403,28 @@ export function OrdersModule({ user = { role: "Seller" } }: { user?: any }) {
       {rejectTarget!==undefined&&<RejectDialog close={()=>setRejectTarget(undefined)} save={reject}/>} 
       {open && (
         <OrderModal
+          initialData={retailDraft}
           close={() => setOpen(false)}
-          saved={() => {
+          saved={async (created) => {
+            if(retailDraft?.header?.id&&created?.id)await request(`/retail-import/drafts/${retailDraft.header.id}/converted`,{method:"POST",body:JSON.stringify({orderId:created.id})});
             setOpen(false);
+            setRetailDraft(undefined);
             showToast("Pedido emitido correctamente.","success");
             load();
           }}
         />
       )}
+      {retailImportOpen&&<RetailOrderImport user={user} close={()=>setRetailImportOpen(false)} onOpenDraft={async id=>{const draft=await request(`/retail-import/drafts/${id}`);setRetailDraft(draft);setRetailImportOpen(false);setOpen(true)}}/>}
     </section>
   );
+}
+
+function HistoricalDocuments(){
+ const now=new Date(),[open,setOpen]=useState(false),[rows,setRows]=useState<HistoricalDocument[]>([]),[detail,setDetail]=useState<HistoricalDetail>(),[q,setQ]=useState(""),[area,setArea]=useState(""),[year,setYear]=useState(now.getFullYear()),[month,setMonth]=useState(0),[loading,setLoading]=useState(false);
+ const load=async()=>{setLoading(true);try{const from=new Date(year,month?month-1:0,1),to=month?new Date(year,month,0):new Date(year,11,31),params=new URLSearchParams({from:`${from.getFullYear()}-${String(from.getMonth()+1).padStart(2,"0")}-01`,to:`${to.getFullYear()}-${String(to.getMonth()+1).padStart(2,"0")}-${String(to.getDate()).padStart(2,"0")}`,q,area});setRows(await request(`/workflow/historical-documents?${params}`))}finally{setLoading(false)}};
+ useEffect(()=>{if(open)void load()},[open,area,year,month]);
+ const show=async(row:HistoricalDocument)=>{const params=new URLSearchParams({sourceDataset:row.sourceDataset,invoiceNumber:row.invoiceNumber,clientCode:row.clientCode,sellerCode:row.sellerCode,saleDate:row.saleDate.slice(0,10),reasonCode:row.reasonCode});setDetail(await request(`/workflow/historical-documents/detail?${params}`))};
+ return <section className="historical-orders"><button className="historical-toggle" onClick={()=>setOpen(v=>!v)}><span><b>Documentos históricos</b><small>Ventas reales importadas · solo lectura</small></span><strong>{open?"Ocultar":"Consultar"}</strong></button>{open&&<div className="historical-body"><div className="historical-tools"><input value={q} onChange={e=>setQ(e.target.value)} onKeyDown={e=>e.key==="Enter"&&void load()} placeholder="Factura, cliente o código"/><select value={year} onChange={e=>setYear(+e.target.value)}><option value={2026}>2026</option><option value={2025}>2025</option></select><select value={month} onChange={e=>setMonth(+e.target.value)}><option value={0}>Todo el año</option>{["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"].map((x,i)=><option value={i+1} key={x}>{x}</option>)}</select><select value={area} onChange={e=>setArea(e.target.value)}><option value="">Todas las áreas</option><option value="ALIMENTOS">Alimentos</option><option value="LIMPIEZA">Limpieza</option></select><button onClick={()=>void load()}>Buscar</button></div><HorizontalScroller className="historical-table-wrap"><table className="historical-table"><thead><tr><th>Documento</th><th>Fecha</th><th>Cliente</th><th>Vendedor</th><th>Motivo</th><th>Líneas</th><th>Importe neto</th><th/></tr></thead><tbody>{rows.map((x,i)=><tr key={`${x.invoiceNumber}-${x.clientCode}-${x.sellerCode}-${x.saleDate}-${x.reasonCode}-${i}`}><td><b>{x.invoiceNumber}</b><small>Histórico · solo lectura</small></td><td>{new Date(x.saleDate).toLocaleDateString("es-PE")}</td><td><b>{x.clientName}</b><small>{x.clientCode}</small></td><td>{x.sellerName}<small>{x.sellerCode}</small></td><td>{x.reasonDescription}</td><td>{x.lineCount}</td><td className="money"><b>S/ {x.netAmountPEN.toLocaleString("es-PE",{minimumFractionDigits:2})}</b></td><td><button onClick={()=>void show(x)}>Ver productos</button></td></tr>)}</tbody></table>{loading&&<div className="historical-state">Cargando documentos…</div>}{!loading&&!rows.length&&<div className="historical-state">No hay documentos históricos para estos filtros.</div>}</HorizontalScroller></div>}{detail&&<div className="workflow-modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&setDetail(undefined)}><div className="workflow-modal historical-detail"><header><div><span>DOCUMENTO HISTÓRICO · SOLO LECTURA</span><h2>{detail.invoiceNumber}</h2><p>{detail.clientName} · {detail.sellerName}</p></div><button onClick={()=>setDetail(undefined)}>×</button></header><div className="workflow-modal-body"><div className="historical-detail-meta"><span>Fecha estimada <b>{new Date(detail.createdAt).toLocaleString("es-PE")}</b></span><span>Motivo <b>{detail.reasonDescription}</b></span><span>Código vendedor <b>{detail.sellerCode}</b></span><span>Total neto <b>S/ {detail.total.toLocaleString("es-PE",{minimumFractionDigits:2})}</b></span></div><HorizontalScroller><table className="historical-lines"><thead><tr><th>Código</th><th>Producto</th><th>Área</th><th>Cajas</th><th>Unidades</th><th>Cantidad</th><th>Importe neto</th></tr></thead><tbody>{detail.items.map(x=><tr key={x.sourceRow}><td>{x.productCode}</td><td><b>{x.description}</b><small>{x.brand}</small></td><td>{x.area}</td><td>{x.boxes}</td><td>{x.units}</td><td>{x.quantity} {x.uom}</td><td className="money"><b>S/ {x.amountPEN.toLocaleString("es-PE",{minimumFractionDigits:2})}</b></td></tr>)}</tbody></table></HorizontalScroller><p className="historical-note">La hora 12:00 es estimada. Este documento conserva devoluciones y anulaciones y no afecta stock, aprobaciones, notificaciones ni pedidos actuales.</p></div><footer><span/><button className="secondary" onClick={()=>setDetail(undefined)}>Cerrar</button></footer></div></div>}</section>
 }
 
 function CommercialEditDialog({detail,close,save}:{detail:Detail;close:()=>void;save:(items:{productCode:string;boxes:number;units:number;unitPrice:number}[],reason:string)=>Promise<void>}) {
@@ -465,7 +485,7 @@ const warehouseStages: Record<string, { label: string; next?: string; nextLabel?
   DeliveryRejected: { label: "Entrega rechazada" },
 };
 function ActionIcon({name}:{name:"print"|"download"|"edit"|"invoice"|"image"|"history"|"tracking"}) { const paths={invoice:"M6 3h12v18l-3-2-3 2-3-2-3 2z M9 8h6 M9 12h6",image:"M4 5h16v14H4z M8 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4 M4 17l5-5 4 4 2-2 5 5",history:"M12 8v5l3 2 M3.5 9a9 9 0 1 1 0 6 M3 4v5h5",tracking:"M5 19V5 M5 7h9l-2 3 2 3H5 M19 5v14"};return <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{name==="print"?<><path d="M6 9V3h12v6M6 17H4V9h16v8h-2M6 14h12v7H6z"/><path d="M17 11h.01"/></>:name==="edit"?<><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></>:name==="download"?<><path d="M12 3v12m-4-4 4 4 4-4"/><path d="M4 16v4h16v-4"/></>:<path d={paths[name]}/>}</svg> }
-function MoreOptions({children}:{children:React.ReactNode}){const[open,setOpen]=useState(false);const items=React.Children.toArray(children).filter(Boolean);if(!items.length)return null;return <div className="order-more"><button className="order-more-trigger" aria-label="Más opciones" title="Más opciones" aria-haspopup="menu" aria-expanded={open} onClick={()=>setOpen(!open)}>⋮</button>{open&&<><button className="order-more-dismiss" aria-label="Cerrar menú" onClick={()=>setOpen(false)}/><div className="order-more-menu" role="menu" onClick={()=>setOpen(false)}>{items}</div></>}</div>}
+function MoreOptions({children}:{children:React.ReactNode}){const[open,setOpen]=useState(false),[position,setPosition]=useState({top:0,left:0,above:false});const trigger=useRef<HTMLButtonElement>(null);const items=React.Children.toArray(children).filter(Boolean);if(!items.length)return null;const toggle=()=>{if(!open&&trigger.current){const r=trigger.current.getBoundingClientRect(),width=250,estimatedHeight=Math.min(360,items.length*44+12),above=window.innerHeight-r.bottom<estimatedHeight&&r.top>estimatedHeight;setPosition({top:above?Math.max(8,r.top-6):Math.min(window.innerHeight-8,r.bottom+6),left:Math.max(8,Math.min(window.innerWidth-width-8,r.right-width)),above})}setOpen(!open)};return <div className="order-more"><button ref={trigger} className="order-more-trigger" aria-label="Más opciones" title="Más opciones" aria-haspopup="menu" aria-expanded={open} onClick={toggle}>⋮</button>{open&&createPortal(<><button className="order-more-dismiss" aria-label="Cerrar menú" onClick={()=>setOpen(false)}/><div className={`order-more-menu order-more-portal${position.above?" opens-above":""}`} style={{top:position.top,left:position.left}} role="menu" onClick={()=>setOpen(false)}>{items}</div></>,document.body)}</div>}
 function WarehouseUpdate({order,save,deliver}:{order:Order;save:(id:number,status:string,reason?:string)=>Promise<boolean>;deliver:()=>void}) {
   const stage=warehouseStages[order.fulfillmentStatus];
   const [selected,setSelected]=useState("");

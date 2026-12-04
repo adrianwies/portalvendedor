@@ -1,0 +1,4 @@
+[CmdletBinding(SupportsShouldProcess=$true)]param([Parameter(Mandatory=$true)][string]$ConfigurationPath)
+. (Join-Path $PSScriptRoot 'Backup.Common.ps1');$c=Get-AiryBackupConfiguration $ConfigurationPath
+if(-not$PSCmdlet.ShouldProcess($c.AllowedDatabase,'Cambiar a FULL y crear respaldo completo inicial')){return};Assert-AiryBackupEnabled $c;Assert-AiryDatabase $c;$db=([string]$c.AllowedDatabase).Replace(']',']]');Invoke-AirySql $c "IF DATABASEPROPERTYEX(N'$db',N'Recovery')<>N'FULL' ALTER DATABASE [$db] SET RECOVERY FULL;";& (Join-Path $PSScriptRoot 'Invoke-Backup.ps1') -ConfigurationPath $ConfigurationPath -Mode Full -Origin Activation
+foreach($task in 'Airy-Backup-Full','Airy-Backup-Differential','Airy-Backup-Log','Airy-Backup-Requests','Airy-Backup-Retention'){Enable-ScheduledTask -TaskName $task -ErrorAction Stop|Out-Null}

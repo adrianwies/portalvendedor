@@ -1,0 +1,21 @@
+{
+  "Enabled": false,
+  "AutomaticEnabled": false,
+  "Environment": "Production",
+  "ServerInstance": "CONFIGURAR_EN_SERVIDOR",
+  "AllowedDatabase": "Airy",
+  "StoragePath": "CONFIGURAR_RUTA_FUERA_DE_IIS",
+  "SecondaryStoragePath": "",
+  "RestoreStagingPath": "CONFIGURAR_RUTA_TEMPORAL_FUERA_DE_IIS",
+  "FullBackupTime": "02:00",
+  "DifferentialIntervalHours": 6,
+  "TransactionLogIntervalMinutes": 30,
+  "RetentionDays": 30,
+  "MinimumFreeSpaceGB": 10,
+  "TimeZone": "America/Lima",
+  "VerifyAfterBackup": true,
+  "PreventiveBackupBeforeRestore": true,
+  "AllowRestore": false,
+  "ApiAppPool": "Airy-API",
+  "WebAppPool": "Airy-Web"
+}

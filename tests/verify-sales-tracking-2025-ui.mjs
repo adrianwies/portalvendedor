@@ -1,0 +1,26 @@
+const endpoint="http://127.0.0.1:9222/json/list";
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+let pages;
+for(let i=0;i<30;i++){try{pages=await fetch(endpoint).then(r=>r.json());if(pages.length)break}catch{}await wait(500)}
+if(!pages?.length)throw new Error("Chrome DevTools no estuvo disponible.");
+const ws=new WebSocket(pages[0].webSocketDebuggerUrl);await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject});
+let id=0;const pending=new Map();ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id&&pending.has(m.id)){const {resolve,reject}=pending.get(m.id);pending.delete(m.id);m.error?reject(Error(m.error.message)):resolve(m.result)}};
+const send=(method,params={})=>new Promise((resolve,reject)=>{const current=++id;pending.set(current,{resolve,reject});ws.send(JSON.stringify({id:current,method,params}))});
+const evaluate=async(expression)=>{const r=await send("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.text);return r.result.value};
+await send("Page.enable");await send("Runtime.enable");
+const user=process.env.AIRY_UI_TEST_USER;const password=process.env.AIRY_UI_TEST_PASSWORD;if(!user||!password)throw new Error("Define AIRY_UI_TEST_USER y AIRY_UI_TEST_PASSWORD.");
+await evaluate(`fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userName:${JSON.stringify(user)},password:${JSON.stringify(password)}})}).then(r=>{if(!r.ok)throw Error('login '+r.status);return r.json()})`);
+await send("Page.reload",{ignoreCache:true});await wait(2500);
+const identity=await evaluate(`fetch('/api/auth/me').then(r=>r.json())`);
+await evaluate(`(()=>{if(document.querySelector('.st-header'))return true;const b=[...document.querySelectorAll('button')].find(x=>x.textContent?.includes('Seguimiento mensual'));if(!b)throw Error('No se encontró Seguimiento mensual');b.click();return true})()`);await wait(1800);
+await evaluate(`(()=>{const s=[...document.querySelectorAll('.st-controls select')].find(x=>[...x.options].some(o=>o.value==='2025'));if(!s)throw Error('No se encontró el selector de año');s.value='2025';s.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);await wait(1200);
+await evaluate(`(()=>{const s=document.querySelector('.st-controls select');s.value='11';s.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);await wait(1200);
+await evaluate(`(()=>{const i=document.querySelector('.st-controls input[type=date]');const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(i,'2025-11-26');i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);await wait(3500);
+const result=await evaluate(`(()=>{const table=document.querySelectorAll('.st-matrix table')[1];if(!table)throw Error('No se encontró la matriz calculada');const headers=[...table.querySelectorAll('thead th')];const row=table.querySelector('tbody tr.actualToDate');if(!row)throw Error('No se encontró Venta al día');const cells=[...row.querySelectorAll('td')];const values=Object.fromEntries(headers.slice(1,-1).map((h,i)=>[h.textContent.trim().replace('Mi seguimiento','').trim(),cells[i]?.textContent?.trim()]));return {year:[...document.querySelectorAll('.st-controls select')].find(x=>[...x.options].some(o=>o.value==='2025'))?.value,month:document.querySelector('.st-controls select')?.value,cutoff:document.querySelector('.st-controls input[type=date]')?.value,alejandra:values.alejandra,title:document.querySelector('.st-header h2')?.textContent,values,requests:performance.getEntriesByType('resource').map(x=>x.name).filter(x=>x.includes('/api/reports/sales-tracking?')).slice(-8)}})()`);
+result.identity=identity;
+const shot=await send("Page.captureScreenshot",{format:"png",captureBeyondViewport:false});
+await evaluate(`(()=>{const i=document.querySelector('.st-controls input[type=date]');const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(i,'2025-11-30');i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);await wait(3000);
+result.alejandraMonthClose=await evaluate(`(()=>{const table=document.querySelectorAll('.st-matrix table')[1];const headers=[...table.querySelectorAll('thead th')];const headerIndex=headers.findIndex(x=>x.textContent?.toLowerCase().includes('alejandra'));return table.querySelector('tbody tr.actualToDate').querySelectorAll('td')[headerIndex-1].textContent.trim()})()`);
+result.monthCloseValues=await evaluate(`(()=>{const table=document.querySelectorAll('.st-matrix table')[1],headers=[...table.querySelectorAll('thead th')],cells=[...table.querySelector('tbody tr.actualToDate').querySelectorAll('td')];return Object.fromEntries(headers.slice(1,-1).map((h,i)=>[h.textContent.trim().replace('Mi seguimiento','').trim(),cells[i]?.textContent?.trim()]))})()`);
+const shotClose=await send("Page.captureScreenshot",{format:"png",captureBeyondViewport:false});
+process.stdout.write(JSON.stringify({result,screenshot:shot.data,screenshotClose:shotClose.data}));ws.close();

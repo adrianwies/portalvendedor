@@ -1,0 +1,111 @@
+/* Seguridad: composición exclusiva de la tarjeta de sesión. */
+.settings-content > .settings-security-session {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  min-height: 76px;
+}
+
+.settings-content > .settings-security-session > header {
+  min-height: 76px !important;
+  padding: 13px 16px !important;
+  border-bottom: 0 !important;
+  background: transparent !important;
+}
+
+.settings-content > .settings-security-session > header > span {
+  width: 38px !important;
+  height: 38px !important;
+  border: 0 !important;
+  border-radius: 9px !important;
+  background: color-mix(in srgb, var(--lc-blue) 11%, transparent) !important;
+  color: var(--lc-blue) !important;
+}
+
+.settings-content > .settings-security-session > header > span svg {
+  width: 21px;
+  height: 21px;
+  stroke-width: 1.9;
+}
+
+.settings-content > .settings-security-session h2 {
+  margin-bottom: 2px;
+  font-size: 13px !important;
+  line-height: 17px;
+  font-weight: 650;
+}
+
+.settings-content > .settings-security-session header p {
+  font-size: 9px !important;
+  line-height: 13px;
+}
+
+.settings-content > .settings-security-session > .settings-card-body {
+  padding: 13px 16px !important;
+}
+
+.security-logout-button {
+  min-width: 146px;
+  min-height: 38px;
+  padding: 0 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid #dc2626;
+  border-radius: 8px;
+  background: transparent;
+  color: #c91f1f;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color .16s ease, color .16s ease, box-shadow .16s ease;
+}
+
+.security-logout-button svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 2;
+}
+
+.security-logout-button:hover {
+  background: #dc2626;
+  color: #fff;
+  box-shadow: 0 7px 18px rgba(220, 38, 38, .16);
+}
+
+.security-logout-button:focus-visible {
+  outline: 3px solid rgba(220, 38, 38, .18) !important;
+  outline-offset: 2px !important;
+}
+
+html[data-theme="dark"] .security-logout-button {
+  border-color: #f87171;
+  color: #fca5a5;
+}
+
+html[data-theme="dark"] .security-logout-button:hover {
+  border-color: #ef4444;
+  background: #dc2626;
+  color: #fff;
+}
+
+@media (max-width: 700px) {
+  .settings-content > .settings-security-session {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-content > .settings-security-session > header {
+    min-height: 70px !important;
+    padding: 11px 12px 6px !important;
+  }
+
+  .settings-content > .settings-security-session > .settings-card-body {
+    padding: 6px 12px 12px !important;
+  }
+
+  .security-logout-button {
+    width: 100%;
+  }
+}

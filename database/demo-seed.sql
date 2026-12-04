@@ -68,14 +68,14 @@ BEGIN
 INSERT dbo.Orders(Number,ClientId,SellerId,ClientName,ClientCode,ClientRuc,FiscalAddress,DeliveryAddress,DeliveryNotes,PaymentTerms,CreatedAt,SellerCode,SequenceYear,SequenceMonth,SequenceNo,Status,StockRestored)
 SELECT 'DEMO-APROBADA-001',@client1,@seller,Name,Code,Ruc,FiscalAddress,N'Dirección de entrega 1',N'Orden ficticia aprobada.',N'Contado',DATEADD(minute,-45,SYSUTCDATETIME()),'VEND-001',2099,1,1,'Accepted',0 FROM dbo.Clients WHERE Id=@client1;
 DECLARE @approved int=CONVERT(int,SCOPE_IDENTITY());
-INSERT dbo.OrderItems(OrderId,ProductCode,Quantity,UnitPrice,SaleType,Pack,QuantityUnits) VALUES(@approved,'VIN-001',2,25.00,'Unidad',6,2),(@approved,'VIN-003',1,32.00,'Unidad',6,1);
+INSERT dbo.OrderItems(OrderId,ProductCode,Quantity,UnitPrice,SaleType,Pack,QuantityUnits,BoxQuantity,UnitQuantity) VALUES(@approved,'VIN-001',2,25.00,'Unidad',6,2,0,2),(@approved,'VIN-003',1,32.00,'Unidad',6,1,0,1);
 INSERT dbo.OrderApprovals(OrderId,ApprovalArea,ApproverUserId,Decision,DecidedAt) VALUES
  (@approved,'Alfredo',@alfredo,'Approved',DATEADD(minute,-35,SYSUTCDATETIME())),(@approved,'Credits',@credits,'Approved',DATEADD(minute,-25,SYSUTCDATETIME()));
 
 INSERT dbo.Orders(Number,ClientId,SellerId,ClientName,ClientCode,ClientRuc,FiscalAddress,DeliveryAddress,DeliveryNotes,PaymentTerms,CreatedAt,SellerCode,SequenceYear,SequenceMonth,SequenceNo,Status,StockRestored)
 SELECT 'DEMO-RECHAZADA-001',@client2,@seller,Name,Code,Ruc,FiscalAddress,N'Dirección de entrega 2',N'Orden ficticia rechazada.',N'Crédito 15 días',DATEADD(minute,-30,SYSUTCDATETIME()),'VEND-002',2099,1,1,'Annulled',1 FROM dbo.Clients WHERE Id=@client2;
 DECLARE @rejected int=CONVERT(int,SCOPE_IDENTITY());
-INSERT dbo.OrderItems(OrderId,ProductCode,Quantity,UnitPrice,SaleType,Pack,QuantityUnits) VALUES(@rejected,'VIN-002',1,28.00,'Unidad',12,1);
+INSERT dbo.OrderItems(OrderId,ProductCode,Quantity,UnitPrice,SaleType,Pack,QuantityUnits,BoxQuantity,UnitQuantity) VALUES(@rejected,'VIN-002',1,28.00,'Unidad',12,1,0,1);
 INSERT dbo.OrderApprovals(OrderId,ApprovalArea,ApproverUserId,Decision,DecidedAt) VALUES
  (@rejected,'Alfredo',@alfredo,'Approved',DATEADD(minute,-15,SYSUTCDATETIME())),(@rejected,'Credits',@credits,'Rejected',DATEADD(minute,-10,SYSUTCDATETIME()));
 

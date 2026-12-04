@@ -39,9 +39,11 @@ const req = async (path: string, init?: RequestInit) => {
 export function OrderEditor({
   close,
   saved,
+  initialData,
 }: {
   close: () => void;
-  saved: () => void;
+  saved: (result?: any) => void;
+  initialData?: any;
 }) {
   const [client, setClient] = useState<Client>(),
     [sellerCode, setSellerCode] = useState(""),
@@ -56,6 +58,16 @@ export function OrderEditor({
     [stockWarning,setStockWarning]=useState<StockCheck[]>(),
     [originalRequested,setOriginalRequested]=useState<Record<string,number>>({}),
     [confirmedSignature,setConfirmedSignature]=useState("");
+  useEffect(()=>{
+    if(!initialData)return;
+    const header=initialData.header;
+    setClient(header.client);
+    setSellerCode(header.sellerCode||"");
+    setNotes(`Importado de ${header.retailer} · OC ${header.externalOrderNumber}`);
+    const importedLines=(initialData.lines||[]).map((x:any)=>({...x,rowId:`retail-${x.code}-${crypto.randomUUID()}`,stock:Number(x.stockUnits||0),stockUnits:Number(x.stockUnits||0),unitPrice:Number(x.price||0),price:Number(x.price||0),comment:""}));
+    setLines(importedLines);
+    setOriginalRequested(Object.fromEntries(importedLines.filter((x:any)=>x.requestedUnits!=null).map((x:any)=>[x.code,Number(x.requestedUnits)])));
+  },[initialData]);
   const productTable = useRef<HTMLDivElement>(null);
   const [tableEdge, setTableEdge] = useState({ left: true, right: false });
   const syncTableEdge = () => {
@@ -105,7 +117,7 @@ export function OrderEditor({
       const shortages=validation.items.filter(x=>x.unmetUnits>0);
       const signature=validation.items.map(x=>`${x.productCode}:${x.requestedUnits}:${x.availableUnits}`).join("|");
       if((shortages.length>0||confirmedSignature)&&signature!==confirmedSignature){setStockWarning(validation.items);setBusy(false);return;}
-      await req("/orders", {
+      const created=await req("/orders", {
         method: "POST",
         body: JSON.stringify({
           clientId: client!.id,
@@ -130,7 +142,7 @@ export function OrderEditor({
         }),
       });
       showToast(lines.every(l=>lineUnits(l)===0)?"Demanda no atendida registrada; no se generó una orden vacía.":"Orden emitida y demanda no atendida registrada.","success");
-      saved();
+      saved(created);
     } catch (e: any) {
       setError(e.message);
       if(/stock cambió/i.test(e.message))setConfirmedSignature("");

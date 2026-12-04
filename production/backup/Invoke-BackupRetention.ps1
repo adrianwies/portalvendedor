@@ -1,0 +1,7 @@
+[CmdletBinding(SupportsShouldProcess=$true,ConfirmImpact='High')]param([Parameter(Mandatory=$true)][string]$ConfigurationPath,[switch]$Apply)
+. (Join-Path $PSScriptRoot 'Backup.Common.ps1');Import-Module (Join-Path $PSScriptRoot 'RecoveryPlanner.psm1') -Force
+$c=Get-AiryBackupConfiguration $ConfigurationPath;Assert-AiryBackupEnabled $c;$p=Initialize-AiryBackupFolders $c
+$manifests=@(Get-ChildItem -LiteralPath $p.Manifests -Filter '*.json'|ForEach-Object{Get-Content $_.FullName -Raw|ConvertFrom-Json});$cutoff=(Get-Date).ToUniversalTime().AddDays(-[int]$c.RetentionDays);$plan=Get-AiryRetentionPlan -Manifests $manifests -Cutoff $cutoff
+if(-not$Apply){return $plan};if($null-eq$plan.Anchor){return $plan}
+foreach($entry in $plan.Delete){$file=Join-Path ([string]$c.StoragePath) ([string]$entry.relativePath);$root=[IO.Path]::GetFullPath([string]$c.StoragePath);$resolved=[IO.Path]::GetFullPath($file);if(-not$resolved.StartsWith($root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'Una ruta del manifiesto está fuera del repositorio.'};$approved=$PSCmdlet.ShouldProcess($resolved,'Eliminar respaldo vencido fuera de la cadena conservada');if($approved){if(Test-Path -LiteralPath $resolved){Remove-Item -LiteralPath $resolved -Force};$manifestFile=Join-Path $p.Manifests (([string]$entry.id)+'.json');if(Test-Path $manifestFile){Move-Item $manifestFile (Join-Path $p.Logs (([string]$entry.id)+'.retained-audit.json')) -Force}}}
+return $plan

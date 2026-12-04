@@ -1,0 +1,105 @@
+/* Matriz compacta: mantiene la lógica existente y adopta una lectura visual más limpia. */
+.st-module .st-matrix{padding:0;overflow:hidden;border:1px solid color-mix(in srgb,var(--border) 88%,#b9cbe0);border-radius:14px;background:var(--surface);box-shadow:0 8px 24px rgba(28,61,103,.08)}
+.st-module .st-matrix>h3{min-height:31px;margin:0;padding:7px 12px;border-bottom:1px solid var(--border);background:color-mix(in srgb,var(--surface) 94%,var(--primary));font-size:9px;font-weight:800;letter-spacing:.01em}
+.st-module .st-matrix>h3 svg{width:13px;height:13px}
+.st-module .st-matrix>div{max-height:292px;overflow:auto;border-radius:0}
+.st-module .st-drag-viewport{cursor:grab;scrollbar-width:none;-ms-overflow-style:none;overscroll-behavior:contain}
+.st-module .st-drag-viewport::-webkit-scrollbar{width:0;height:0;display:none}
+.st-module .st-drag-viewport.is-dragging{cursor:grabbing;user-select:none}
+.st-module .st-drag-viewport.is-dragging *{cursor:grabbing!important}
+.st-module .st-matrix table{border-spacing:0;background:var(--surface);font-size:9px}
+.st-module .st-matrix th,.st-module .st-matrix td{min-width:142px;height:42px;padding:5px 12px;border-right:0;border-bottom:1px solid color-mix(in srgb,var(--border) 76%,transparent);background:var(--surface);font-size:10px}
+.st-module .st-matrix th:first-child{min-width:250px}
+.st-module .st-matrix thead th{height:41px;background:var(--surface)!important;color:var(--text)!important;text-transform:none;font-size:10px;box-shadow:0 1px 0 var(--border)}
+.st-module .st-matrix thead th:first-child{padding-left:20px;font-size:11px;font-weight:850}
+.st-module .st-matrix thead th button{display:inline-flex;max-width:136px;align-items:center;justify-content:center;gap:7px;color:inherit!important;font-size:10px;font-weight:800;text-transform:none}
+.st-module .st-matrix thead th button>i{display:grid;width:25px;height:25px;flex:0 0 25px;place-items:center;border-radius:9px;background:#edf5ff;color:#1680e5}
+.st-module .st-matrix thead th button>i svg{width:15px;height:15px}
+.st-module .st-matrix thead th button>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.st-module .st-matrix thead th button small{margin-top:0;color:var(--primary);font-size:6.5px;line-height:1.1}
+.st-module .st-matrix thead th.issue button>i{background:#fff7df;color:#d89600}
+.st-module .st-matrix thead th.mine{background:#f1f8ff!important;box-shadow:inset 0 -2px #4ba7f1}
+.st-module .st-matrix thead th:last-child{min-width:112px;border-radius:13px 13px 0 0;background:linear-gradient(180deg,#236aa4,#124d80)!important;color:#fff!important;font-size:11px;font-weight:900;box-shadow:none}
+.st-module .st-matrix tbody th{display:flex;min-width:250px;align-items:center;gap:10px;padding-left:16px;background:var(--surface)!important}
+.st-module .st-matrix tbody th>i{display:grid;width:30px;height:30px;flex:0 0 30px;place-items:center;border-radius:11px;background:color-mix(in srgb,var(--row-accent,#2879c6) 12%,var(--surface));color:var(--row-accent,#2879c6)}
+.st-module .st-matrix tbody th>i svg{width:16px;height:16px}
+.st-module .st-matrix tbody th span{color:var(--text);font-size:10.5px;font-weight:850;line-height:1.12}
+.st-module .st-matrix tbody th small{margin-top:2px;color:var(--muted);font-size:8px;font-weight:500;line-height:1.15}
+.st-module .st-matrix tbody td{background:var(--surface)!important;color:var(--text);font-size:10px;font-weight:700}
+.st-module .st-matrix tbody tr:hover td,.st-module .st-matrix tbody tr:hover th{background:color-mix(in srgb,var(--surface) 95%,var(--primary))!important}
+.st-module .st-matrix tbody td.mine{background:#f7fbff!important}
+.st-module .st-matrix tbody td.issue{background:#fffdf7!important}
+.st-module .st-matrix th:last-child,.st-module .st-matrix td:last-child{min-width:112px;background:#eaf4ff!important;color:#102b4c;font-weight:900}
+.st-module .st-matrix tbody tr:last-child th,.st-module .st-matrix tbody tr:last-child td{border-bottom:0}
+.st-module .st-matrix .st-editable-value{display:flex;justify-content:flex-end}
+.st-module .st-matrix .st-input{width:100%;height:28px;border:1px solid #d5dfeb;border-radius:8px;background:var(--surface);box-shadow:0 1px 3px rgba(29,61,98,.04)}
+.st-module .st-matrix .st-input:hover{border-color:#a9bdd3;background:var(--surface)}
+.st-module .st-matrix .st-input:focus-within{border-color:#2388e7;box-shadow:0 0 0 2px rgba(35,136,231,.12)}
+.st-module .st-matrix .st-input input{height:26px!important;min-height:26px!important;padding:0 9px!important;color:var(--text)!important;font-size:10px!important;font-weight:750}
+.st-module .st-matrix .positive{color:#16945b!important}.st-module .st-matrix .negative{color:#dc3f4d!important}
+
+html[data-theme="dark"] .st-module .st-matrix{border-color:var(--theme-border);background:var(--theme-surface);box-shadow:var(--theme-shadow)}
+html[data-theme="dark"] .st-module .st-matrix>h3,html[data-theme="dark"] .st-module .st-matrix thead th,html[data-theme="dark"] .st-module .st-matrix tbody th,html[data-theme="dark"] .st-module .st-matrix tbody td{border-color:var(--theme-border)!important;background:var(--theme-surface)!important;color:var(--theme-text)!important}
+html[data-theme="dark"] .st-module .st-matrix thead th button>i{background:#173552;color:#76bcff}
+html[data-theme="dark"] .st-module .st-matrix thead th.issue button>i{background:#3d351e;color:#ffd876}
+html[data-theme="dark"] .st-module .st-matrix thead th.mine,html[data-theme="dark"] .st-module .st-matrix tbody td.mine{background:#172b3a!important}
+html[data-theme="dark"] .st-module .st-matrix tbody td.issue{background:#28251d!important}
+html[data-theme="dark"] .st-module .st-matrix th:last-child,html[data-theme="dark"] .st-module .st-matrix td:last-child{background:#18334a!important;color:#edf7ff!important}
+html[data-theme="dark"] .st-module .st-matrix thead th:last-child{background:linear-gradient(180deg,#276b9e,#18476b)!important}
+html[data-theme="dark"] .st-module .st-matrix .st-input{border-color:#405363;background:#121b22}
+html[data-theme="dark"] .st-module .st-matrix .st-input input{color:#f3f7f9!important}
+
+@media(min-width:851px){
+ .st-module .st-matrix table{width:100%;min-width:0;table-layout:fixed}
+ .st-module .st-matrix col.st-concept-col{width:22%}.st-module .st-matrix col.st-total-col{width:10%}
+ .st-module .st-matrix th,.st-module .st-matrix td,.st-module .st-matrix th:not(:first-child){width:auto;min-width:0}
+ .st-module .st-matrix th:first-child,.st-module .st-matrix tbody th{width:auto;min-width:0}
+ .st-module .st-matrix thead th button{width:100%;max-width:100%;padding:0 2px;overflow:hidden}
+ .st-module .st-matrix thead th button>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .st-module .st-matrix tbody td{overflow:hidden;text-overflow:ellipsis}
+ .st-module .st-matrix tbody td>span,.st-module .st-matrix tbody td>strong{display:block;overflow:hidden;text-overflow:ellipsis}
+ .st-module .st-matrix.is-dense col.st-concept-col{width:19%}.st-module .st-matrix.is-dense col.st-total-col{width:8.5%}
+ .st-module .st-matrix.is-dense th,.st-module .st-matrix.is-dense td{padding-right:6px;padding-left:6px;font-size:8.5px}
+ .st-module .st-matrix.is-dense thead th button{gap:3px;font-size:8px}
+ .st-module .st-matrix.is-dense thead th button>i{width:20px;height:20px;flex-basis:20px;border-radius:7px}
+ .st-module .st-matrix.is-dense thead th button>i svg{width:12px;height:12px}
+ .st-module .st-matrix.is-dense tbody th{gap:7px;padding-left:10px}
+ .st-module .st-matrix.is-dense tbody th>i{width:26px;height:26px;flex-basis:26px;border-radius:9px}
+ .st-module .st-matrix.is-dense tbody th span{font-size:9px}.st-module .st-matrix.is-dense tbody th small{font-size:7px}
+ .st-module .st-matrix.is-dense .st-input input{padding:0 5px!important;font-size:8.5px!important}
+ .st-module .st-matrix.is-ultra-dense col.st-concept-col{width:18%}.st-module .st-matrix.is-ultra-dense col.st-total-col{width:7.5%}
+ .st-module .st-matrix.is-ultra-dense th,.st-module .st-matrix.is-ultra-dense td{height:38px;padding-right:4px;padding-left:4px;font-size:7.5px}
+ .st-module .st-matrix.is-ultra-dense thead th button{font-size:7px}
+ .st-module .st-matrix.is-ultra-dense thead th button>i{display:none}
+ .st-module .st-matrix.is-ultra-dense tbody th{gap:5px;padding-left:7px}
+ .st-module .st-matrix.is-ultra-dense tbody th>i{width:23px;height:23px;flex-basis:23px}.st-module .st-matrix.is-ultra-dense tbody th>i svg{width:12px;height:12px}
+ .st-module .st-matrix.is-ultra-dense tbody th span{font-size:8px}.st-module .st-matrix.is-ultra-dense tbody th small{font-size:6.5px}
+ .st-module .st-matrix.is-ultra-dense .st-input{height:25px}.st-module .st-matrix.is-ultra-dense .st-input input{height:23px!important;min-height:23px!important;padding:0 3px!important;font-size:7.5px!important}
+}
+
+@media(max-width:700px){.st-module .st-matrix th:first-child,.st-module .st-matrix tbody th{min-width:190px}.st-module .st-matrix th,.st-module .st-matrix td{min-width:118px;height:39px;padding:4px 8px}.st-module .st-matrix thead th button{max-width:112px}.st-module .st-matrix tbody th>i{width:27px;height:27px;flex-basis:27px}.st-module .st-matrix tbody th span{font-size:9px}.st-module .st-matrix tbody th small{font-size:7px}}
+
+/* La densidad se aplica solo en altura. El ancho conserva el desplazamiento horizontal original. */
+.st-module .st-matrix>h3{min-height:27px;padding-top:5px;padding-bottom:5px}
+.st-module .st-matrix>div{max-height:none;overflow-x:auto;overflow-y:visible}
+.st-module .st-matrix th,.st-module .st-matrix td{height:34px;padding-top:3px;padding-bottom:3px}
+.st-module .st-matrix thead th{height:36px}
+.st-module .st-matrix tbody th>i{width:25px;height:25px;flex-basis:25px;border-radius:9px}
+.st-module .st-matrix tbody th>i svg{width:13px;height:13px}
+.st-module .st-matrix tbody th span{font-size:9.5px}.st-module .st-matrix tbody th small{font-size:7.5px}
+.st-module .st-matrix .st-input{height:24px}.st-module .st-matrix .st-input input{height:22px!important;min-height:22px!important}
+
+@media(min-width:851px){
+ .st-module .st-matrix table{width:max-content;min-width:100%;table-layout:auto}
+ .st-module .st-matrix col.st-concept-col,.st-module .st-matrix.is-dense col.st-concept-col,.st-module .st-matrix.is-ultra-dense col.st-concept-col{width:auto}
+ .st-module .st-matrix col.st-total-col,.st-module .st-matrix.is-dense col.st-total-col,.st-module .st-matrix.is-ultra-dense col.st-total-col{width:auto}
+ .st-module .st-matrix th:not(:first-child),.st-module .st-matrix td,.st-module .st-matrix.is-dense th:not(:first-child),.st-module .st-matrix.is-dense td,.st-module .st-matrix.is-ultra-dense th:not(:first-child),.st-module .st-matrix.is-ultra-dense td{min-width:145px;padding-right:10px;padding-left:10px;font-size:10px}
+ .st-module .st-matrix th:first-child,.st-module .st-matrix tbody th,.st-module .st-matrix.is-dense th:first-child,.st-module .st-matrix.is-ultra-dense th:first-child{min-width:250px}
+ .st-module .st-matrix th:last-child,.st-module .st-matrix td:last-child,.st-module .st-matrix.is-dense th:last-child,.st-module .st-matrix.is-ultra-dense th:last-child{min-width:112px}
+ .st-module .st-matrix thead th button,.st-module .st-matrix.is-dense thead th button,.st-module .st-matrix.is-ultra-dense thead th button{width:auto;max-width:136px;gap:7px;font-size:10px}
+ .st-module .st-matrix.is-dense thead th button>i,.st-module .st-matrix.is-ultra-dense thead th button>i{display:grid;width:22px;height:22px;flex-basis:22px}
+ .st-module .st-matrix.is-dense tbody th,.st-module .st-matrix.is-ultra-dense tbody th{gap:8px;padding-left:14px}
+ .st-module .st-matrix.is-dense tbody th>i,.st-module .st-matrix.is-ultra-dense tbody th>i{width:25px;height:25px;flex-basis:25px}
+ .st-module .st-matrix.is-dense tbody th span,.st-module .st-matrix.is-ultra-dense tbody th span{font-size:9.5px}.st-module .st-matrix.is-dense tbody th small,.st-module .st-matrix.is-ultra-dense tbody th small{font-size:7.5px}
+ .st-module .st-matrix.is-dense .st-input,.st-module .st-matrix.is-ultra-dense .st-input{height:24px}.st-module .st-matrix.is-dense .st-input input,.st-module .st-matrix.is-ultra-dense .st-input input{height:22px!important;min-height:22px!important;padding:0 7px!important;font-size:9px!important}
+}
