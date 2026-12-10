@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { OrderTermsFields, validateTerms, type OrderTerms } from "./OrderTerms";
 import "./order-editor.css";
 import "./order-density.css";
 import { RecordPicker } from "./RecordPicker";
@@ -45,6 +46,7 @@ export function OrderEditor({
   saved: (result?: any) => void;
   initialData?: any;
 }) {
+  const [terms, setTerms] = useState<OrderTerms>({ condition: "Sale" });
   const [client, setClient] = useState<Client>(),
     [sellerCode, setSellerCode] = useState(""),
     [sellerName, setSellerName] = useState(""),
@@ -104,6 +106,8 @@ export function OrderEditor({
   const total = lines.reduce((s, l) => s + lineUnits(l) * l.price, 0);
   const emit = async () => {
     if (busy) return;
+    const termsError = validateTerms(terms);
+    if (termsError) { showToast(termsError, "warning"); return; }
     if (!client) { showToast("Selecciona un cliente antes de emitir el pedido.", "warning"); return; }
     if (!sellerCode || sellerName === "Código no encontrado") { showToast("Selecciona un código de vendedor válido.", "warning"); return; }
     if (!lines.length) { showToast("Agrega al menos un producto al pedido.", "warning"); return; }
@@ -128,6 +132,7 @@ export function OrderEditor({
           sellerCode,
           deliveryAddress: client!.deliveryAddress,
           deliveryNotes: notes,
+          terms,
           paymentTerms: client!.paymentTerms,
           items: lines.map((l) => {
             const checked=validation.items.find(x=>x.productCode===l.code)!;
@@ -229,6 +234,7 @@ export function OrderEditor({
               <input value={client?.deliveryAddress || ""} onChange={e=>client&&setClient({...client,deliveryAddress:e.target.value})} />
             </label>
           </section>
+          <OrderTermsFields value={terms} change={setTerms} request={req}/>
           <section className="compact-card products-card">
             <div className="compact-section-head">
               <div>
@@ -430,7 +436,8 @@ export function OrderEditor({
 function StockWarningDialog({items,close,accept}:{items:StockCheck[];close:()=>void;accept:()=>void}){
   const units=(n:number,p:number)=>stockLabel(n,p);
   const affected=items.some(x=>x.unmetUnits>0)?items.filter(x=>x.unmetUnits>0):items;
-  return <div className="stock-warning-backdrop" role="presentation"><div className="stock-warning-dialog" role="dialog" aria-modal="true" aria-labelledby="stock-warning-title"><header><span className="stock-warning-icon">!</span><div><h2 id="stock-warning-title">{items.some(x=>x.unmetUnits>0)?"Stock insuficiente":"El stock volvió a cambiar"}</h2><p>Revisa el ajuste antes de continuar. La demanda no atendida se guardará al emitir definitivamente.</p></div></header><div className="stock-warning-table"><table><thead><tr><th>Producto</th><th>Solicitado</th><th>Disponible</th><th>No atendido</th></tr></thead><tbody>{affected.map(x=><tr key={x.productCode}><td><b>{x.description}</b><small>{x.productCode}</small></td><td>{units(x.requestedUnits,x.pack)}</td><td>{units(x.availableUnits,x.pack)}</td><td><strong>{units(x.unmetUnits,x.pack)}</strong></td></tr>)}</tbody></table></div><p className="stock-warning-note">Al aceptar se ajustará el pedido al stock disponible. Deberás pulsar nuevamente «Emitir orden».</p><footer><button className="secondary" onClick={close}>Volver sin cambios</button><button onClick={accept}>Aceptar ajuste</button></footer></div></div>;
+  return <div className="stock-warning-backdrop" role="presentation"><div className="stock-warning-dialog" role="dialog" aria-modal="true" aria-labelledby="stock-warning-title"><header><span className="stock-warning-icon">!</span><div><h2 id="stock-warning-title">{items.some(x=>x.unmetUnits>0)?"Stock insuficiente":"El stock volvió a cambiar"}</h2><p>Revisa el ajuste antes de continuar. La demanda no atendida se guardará al emitir definitivamente.</p></div></header><div className="stock-warning-table"><table><thead><tr><th>Producto</th><th>Solicitado</th><th>Disponible</th><th>No atendido</th></tr></thead><tbody>{affected.map(x=><tr key={x.productCode}><td><b>{x.description}</b><small>{x.productCode}</small></td><td>{units(x.requestedUnits,x.pack)}</td><td>{units(x.availableUnits,x.pack)}</td><td><strong>{units(x.unmetUnits,x.pack)}</strong></td></tr>)}</tbody></table></div><p className="stock-warning-note">Al aceptar se ajustará el pedido al stock disponible. Deberás pulsar nuevamente «Emitir orden».</p>
+        <footer><button className="secondary" onClick={close}>Volver sin cambios</button><button onClick={accept}>Aceptar ajuste</button></footer></div></div>;
 }
 function ProductPicker({
   close,

@@ -50,6 +50,9 @@ import "./push-privacy.css";
 import "./settings-security.css";
 import { BackupMaintenance } from "./BackupMaintenance";
 import { RetailSettingsPanel } from "./RetailSettingsPanel";
+import { CommercialHistoricalSettings } from "./CommercialHistoricalSettings";
+import { CommercialTrackingLayout } from "./CommercialTrackingLayout";
+import { CommercialPortfolio } from "./CommercialPortfolio";
 import {
   getThemePreference,
   setThemePreference,
@@ -76,6 +79,9 @@ type SettingsSection =
   | "security"
   | "integrations"
   | "parameters"
+  | "portfolio"
+  | "tracking-layout"
+  | "historical-sales"
   | "maintenance"
   | "about";
 const settingsSections: {
@@ -146,6 +152,27 @@ const settingsSections: {
     icon: "PA",
     title: "Parámetros generales",
     description: "Información de catálogos y valores administrados.",
+    tone: "violet",
+  },
+  {
+    id: "historical-sales",
+    icon: "PA",
+    title: "Histórico de ventas",
+    description: "Importaciones y reglas comerciales.",
+    tone: "violet",
+  },
+  {
+    id: "tracking-layout",
+    icon: "PA",
+    title: "Seguimiento comercial",
+    description: "Visibilidad y orden de los vendedores.",
+    tone: "violet",
+  },
+  {
+    id: "portfolio",
+    icon: "PA",
+    title: "Distribución de clientes",
+    description: "Carteras, transferencias e historial comercial.",
     tone: "violet",
   },
   {
@@ -359,7 +386,7 @@ export function SettingsModule({
                 <SettingsIcon name="CF" />
                 <b>Configuración</b>
               </div>
-              {settingsSections.filter((item) => item.id !== "preferences" && (item.id !== "maintenance" || user.role === "Admin")).map((item) => (
+              {settingsSections.filter((item) => item.id !== "preferences" && (!["maintenance","portfolio","historical-sales","tracking-layout"].includes(item.id) || user.role === "Admin")).map((item) => (
                 <button
                   key={item.id}
                   className={section === item.id ? "active" : ""}
@@ -654,6 +681,9 @@ export function SettingsModule({
               {section === "parameters" && (
                 <RetailSettingsPanel isAdmin={user.role === "Admin"} />
               )}
+              {section === "historical-sales" && user.role === "Admin" && <CommercialHistoricalSettings />}
+              {section === "tracking-layout" && user.role === "Admin" && <CommercialTrackingLayout />}
+              {section === "portfolio" && user.role === "Admin" && <CommercialPortfolio />}
               {section === "maintenance" && (
                 <BackupMaintenance />
               )}
@@ -910,7 +940,7 @@ function SettingsHome({
 }) {
   const normalized = query.trim().toLocaleLowerCase("es");
   const userCard={id:"users",icon:"US",title:"Usuarios y permisos",description:"Gestiona usuarios, roles y accesos de la aplicación.",tone:"violet"};
-  const visibleSections = settingsSections.filter((item) => item.id !== "privacy" && item.id !== "preferences" && (item.id !== "maintenance" || user.role === "Admin"));
+  const visibleSections = settingsSections.filter((item) => item.id !== "privacy" && item.id !== "preferences" && (!["maintenance","portfolio","historical-sales","tracking-layout"].includes(item.id) || user.role === "Admin"));
   const cards: any[] = [
     visibleSections[0],
     ...(user.role === "Admin" ? [userCard] : []),

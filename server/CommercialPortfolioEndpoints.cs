@@ -1,0 +1,389 @@
+using System.Data;
+using System.Text.Json;
+using ExcelDataReader;
+using Microsoft.Data.SqlClient;
+
+public static class CommercialPortfolioEndpoints
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private const string Proposed = """
+        openjson(@changes) with(ClientId int '$.clientId', SellerUserId int '$.sellerUserId',
+                                PreviousUserId int '$.previousUserId')
+        """;
+
+    public static void MapCommercialPortfolio(this WebApplication app, string connectionString)
+    {
+        var group = app.MapGroup("/api/commercial-portfolio").RequireAuthorization(p => p.RequireRole("Admin"));
+        group.MapGet("/template",()=>Results.File(CommercialHistoricalImports.Template(["CODIGO_CLIENTE","CODIGO_VENDEDOR"]),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","plantilla-distribucion.xlsx"));
+        group.MapGet("/rules",async (int? page) =>
+        {
+            await using var c=await Open(connectionString);
+            using var cmd=new SqlCommand("""
+                select r.Id,r.SourceCategory,r.SellerCode,r.TargetCategory,r.Reason,u.UserName,r.RecordedAt
+                from dbo.CommercialClassificationRules r join dbo.Users u on u.Id=r.ActorUserId
+                order by r.Id desc offset @skip rows fetch next 50 rows only
+                """,c);
+            cmd.Parameters.AddWithValue("@skip",(Math.Clamp(page??1,1,100000)-1)*50);
+            using var reader=await cmd.ExecuteReaderAsync();var rows=new List<object>();
+            while(await reader.ReadAsync())rows.Add(new{id=reader.GetInt32(0),source=reader.GetString(1),sellerCode=reader.GetString(2),target=reader.IsDBNull(3)?null:reader.GetString(3),reason=reader.GetString(4),actor=reader.GetString(5),recordedAt=reader.GetDateTime(6)});
+            return Results.Ok(rows);
+        });
+        group.MapPost("/rules",async (CommercialRule rule,HttpContext h) =>
+        {
+            var category=(rule.Source??"").Trim().ToUpperInvariant();var code=(rule.SellerCode??"").Trim().ToUpperInvariant();
+            var reason=(rule.Reason??"").Trim();
+            if(category.Length is <1 or >100 || code.Length>30 || reason.Length is <5 or >500 ||
+                rule.Target is not (null or "LICORES" or "ALIMENTOS" or "LIMPIEZA" or "AUTOSERVICIOS" or "OFICINA" or "OTROS"))
+                return Results.BadRequest(new{message="Revisa la categoría de origen, el destino y el motivo."});
+            await using var c=await Open(connectionString);
+            using var cmd=new SqlCommand("""
+                if @code<>'' and not exists(select 1 from dbo.Sellers where Code=@code) begin select 0;return;end;
+                insert dbo.CommercialClassificationRules(SourceCategory,SellerCode,TargetCategory,Reason,ActorUserId)
+                   values(@category,@code,@target,@reason,@actor);
+                select convert(int,scope_identity());
+                """,c);
+            cmd.Parameters.AddWithValue("@category",category);cmd.Parameters.AddWithValue("@code",code);
+            cmd.Parameters.AddWithValue("@target",(object?)rule.Target??DBNull.Value);cmd.Parameters.AddWithValue("@reason",reason);cmd.Parameters.AddWithValue("@actor",Actor(h));
+            var id=(int)(await cmd.ExecuteScalarAsync())!;
+            return id==0?Results.BadRequest(new{message="El código comercial no existe."}):Results.Ok(new{id});
+        });
+        app.MapGet("/api/reports/commercial-movements",async (DateOnly from,DateOnly to,DateOnly? portfolioDate,bool? original,string? column,string? search,int? page,bool? export,bool? includeAlimentos,bool? includeLimpieza,string? category,string? origin,int? layoutVersion,HttpContext h) =>
+        {
+            if(from.Year<1900 || to.Year>2200 || to<from || to.DayNumber-from.DayNumber>366)
+                return Results.BadRequest(new {message="Selecciona un periodo de hasta un año."});
+            var all=h.User.IsInRole("Admin") || h.User.IsInRole("Approver") && h.User.FindFirst("approval_area")?.Value is "Commercial" or "Alfredo";
+            var own=$"USER:{Actor(h)}";
+            if(!all && !h.User.IsInRole("Seller"))return Results.Forbid();
+            if(!all && column is not null && column!=own)return Results.Forbid();
+            await using var c=await Open(connectionString);
+            var layout=await CommercialTrackingLayout.Read(c,version:layoutVersion);
+            if(layout.Version<0)return Results.NotFound(new{message="La versión del seguimiento no existe."});
+            var source=$"""
+                from dbo.fn_CommercialMovements(@from,@until,@portfolio,@original) m
+                {CommercialTrackingLayout.MovementProjection}
+                where (@column='' or display.ColumnKey=@column)
+                  and (@food=1 or display.ColumnKey<>'BRAND:ALIMENTOS') and (@cleaning=1 or display.ColumnKey<>'BRAND:LIMPIEZA')
+                  and (@category='' or Category=@category)
+                  and (@origin='' or (@origin='orders' and SourceDataset='PEDIDOS') or (@origin='historic' and SourceDataset<>'PEDIDOS'))
+                  and (@search='' or charindex(@search,ClientCode)>0 or charindex(@search,ClientName)>0
+                    or charindex(@search,InvoiceNumber)>0 or charindex(@search,ProductCode)>0
+                    or charindex(@search,ProductDescription)>0 or charindex(@search,Category)>0
+                    or charindex(@search,OriginalSellerCode)>0 or charindex(@search,OriginalSellerName)>0)
+                """;
+            using var cmd=new SqlCommand($"""
+                set nocount on;
+                select m.SourceDataset,m.SourceRow,m.SaleAtLocal,m.InvoiceNumber,m.ClientCode,m.ClientName,m.ProductCode,
+                       m.ProductDescription,m.Category,m.OriginalSellerCode,m.OriginalSellerName,m.OriginalUserId,m.PortfolioUserId,
+                       m.Amount,display.ColumnKey,m.ColumnKey BaseColumnKey into #filtered {source};
+                select count_big(*),coalesce(sum(Amount),0) from #filtered;
+                select SourceDataset,SourceRow,SaleAtLocal,InvoiceNumber,ClientCode,ClientName,ProductCode,ProductDescription,
+                    Category,OriginalSellerCode,OriginalSellerName,OriginalUserId,PortfolioUserId,ColumnKey,Amount,
+                    (select UserName from dbo.Users where
+                       case when BaseColumnKey like 'USER:%' then BaseColumnKey else ColumnKey end=concat('USER:',Id)) AssignedSeller,
+                    case when ColumnKey='UNCLASSIFIED' then N'Línea sin clasificación'
+                         when ColumnKey='UNASSIGNED' then N'Código sin asociación inequívoca'
+                         when ColumnKey='BRAND:OTROS' and BaseColumnKey like 'USER:%' then N'Agrupación de vendedores'
+                         when ColumnKey like 'BRAND:%' then N'Clasificación comercial'
+                         when PortfolioUserId is not null and (OriginalUserId is null or OriginalUserId<>PortfolioUserId) then N'Redistribución de cartera'
+                         when PortfolioUserId is not null then N'Conservado en la cartera'
+                         when @original=1 then N'Vendedor original'
+                         else N'Cartera sin cambio aplicable' end AttributionReason
+                from #filtered
+                order by SaleAtLocal desc,SourceDataset,SourceRow offset @skip rows fetch next @take rows only
+                """,c);
+            cmd.Parameters.AddWithValue("@from",from.ToDateTime(TimeOnly.MinValue));
+            cmd.Parameters.AddWithValue("@until",to.AddDays(1).ToDateTime(TimeOnly.MinValue));
+            cmd.Parameters.AddWithValue("@portfolio",(portfolioDate??Today()).ToDateTime(TimeOnly.MinValue));
+            cmd.Parameters.AddWithValue("@original",original??false);
+            cmd.Parameters.AddWithValue("@column",all?column??"":own);
+            var query=(search??"").Trim();
+            cmd.Parameters.AddWithValue("@search",query[..Math.Min(query.Length,150)]);
+            cmd.Parameters.AddWithValue("@skip",export==true?0:(Math.Clamp(page??1,1,100000)-1)*100);
+            cmd.Parameters.AddWithValue("@take",export==true?50000:100);
+            cmd.Parameters.AddWithValue("@food",includeAlimentos??true);
+            cmd.Parameters.AddWithValue("@cleaning",includeLimpieza??true);
+            var categoryFilter=(category??"").Trim();
+            cmd.Parameters.AddWithValue("@category",categoryFilter[..Math.Min(categoryFilter.Length,100)]);
+            cmd.Parameters.AddWithValue("@origin",origin is "orders" or "historic"?origin:"");
+            CommercialTrackingLayout.Bind(cmd,layout,all?0:Actor(h));
+            using var r=await cmd.ExecuteReaderAsync(h.RequestAborted);
+            await r.ReadAsync(h.RequestAborted);
+            var count=r.GetInt64(0);
+            var amount=r.GetDecimal(1);
+            if(export==true && count>50000)
+                return Results.BadRequest(new{message="Reduce el periodo o aplica filtros para exportar hasta 50 000 movimientos."});
+            await r.NextResultAsync();
+            var rows=new List<object>();
+            string? Str(int i)=>r.IsDBNull(i)?null:r.GetString(i);
+            if(export==true)
+            {
+                var excel=new List<string[]>();
+                while(await r.ReadAsync())excel.Add([
+                    Str(0)??"", Convert.ToString(r.GetValue(1),System.Globalization.CultureInfo.InvariantCulture)??"",
+                    r.GetDateTime(2).ToString("yyyy-MM-dd"),Str(3)??"",Str(4)??"",Str(5)??"",Str(6)??"",Str(7)??"",
+                    Str(8)??"",Str(9)??"",Str(10)??"",Str(15)??Str(13)??"",Str(16)??"",r.GetDecimal(14).ToString("0.00",System.Globalization.CultureInfo.InvariantCulture)
+                ]);
+                var headings=new[]{"Origen","Fila","Fecha","Documento","Código cliente","Cliente","Código producto","Producto","Línea","Código original","Vendedor original","Clasificación","Motivo","VN"};
+                return Results.File(CommercialHistoricalImports.Template(headings,excel,numericLast:true),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",$"ventas-{from:yyyy-MM-dd}-{to:yyyy-MM-dd}.xlsx");
+            }
+            while(await r.ReadAsync(h.RequestAborted))rows.Add(new{dataset=Str(0),row=Convert.ToInt64(r.GetValue(1)),date=r.GetDateTime(2),document=Str(3),clientCode=Str(4),client=Str(5),productCode=Str(6),product=Str(7),category=Str(8),originalCode=Str(9),originalSeller=Str(10),originalUserId=NullableInt(r,11),portfolioUserId=NullableInt(r,12),column=Str(13),amount=r.GetDecimal(14),assignedSeller=Str(15),reason=Str(16)});
+            return Results.Ok(new { rows,amount,count });
+        }).RequireAuthorization();
+        group.MapGet("/clients", async (DateOnly? date, string? search, int? seller, bool? unassigned, int? page) =>
+        {
+            await using var c = await Open(connectionString);
+            using var cmd = new SqlCommand("""
+                select p.ClientId,p.ClientCode,p.ClientName,p.SellerUserId,u.UserName,count(*) over()
+                from dbo.fn_CommercialPortfolio(@date) p left join dbo.Users u on u.Id=p.SellerUserId
+                where (@search='' or charindex(@search,p.ClientCode)>0 or charindex(@search,p.ClientName)>0)
+                    and (@seller is null or p.SellerUserId=@seller)
+                    and (@unassigned=0 or p.SellerUserId is null)
+                order by p.ClientCode,p.ClientId offset @skip rows fetch next 50 rows only;
+                select Id,UserName from dbo.Users where Role='Seller' and Active=1 order by UserName;
+                """, c);
+            cmd.Parameters.AddWithValue("@date", (date ?? Today()).ToDateTime(TimeOnly.MinValue));
+            cmd.Parameters.AddWithValue("@search", (search ?? "").Trim()[..Math.Min((search ?? "").Trim().Length, 150)]);
+            cmd.Parameters.AddWithValue("@seller", (object?)seller ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@unassigned", unassigned ?? false);
+            cmd.Parameters.AddWithValue("@skip", (Math.Clamp(page ?? 1, 1, 100000) - 1) * 50);
+            using var r = await cmd.ExecuteReaderAsync();
+            var clients = new List<object>();
+            var sellers = new List<object>();
+            var total = 0;
+            while (await r.ReadAsync())
+            {
+                total = r.GetInt32(5);
+                clients.Add(new { id=r.GetInt32(0),code=r.GetString(1),name=r.GetString(2),sellerUserId=NullableInt(r,3),seller=r.IsDBNull(4)?null:r.GetString(4) });
+            }
+            await r.NextResultAsync();
+            while (await r.ReadAsync()) sellers.Add(new {id=r.GetInt32(0),name=r.GetString(1)});
+            return Results.Ok(new { clients, sellers, total });
+        });
+
+        group.MapGet("/operations", async (int? page) =>
+        {
+            await using var c = await Open(connectionString);
+            using var cmd = new SqlCommand("""
+                select o.Id,o.EffectiveDate,o.RecordedAt,o.Reason,u.UserName,o.ReversesId,count(d.ClientId)
+                from dbo.CommercialPortfolioOperations o join dbo.Users u on u.Id=o.ActorUserId
+                join dbo.CommercialPortfolioChanges d on d.OperationId=o.Id
+                group by o.Id,o.EffectiveDate,o.RecordedAt,o.Reason,u.UserName,o.ReversesId
+                order by o.Id desc offset @skip rows fetch next 50 rows only
+                """, c);
+            cmd.Parameters.AddWithValue("@skip", (Math.Clamp(page ?? 1, 1, 100000) - 1) * 50);
+            using var r = await cmd.ExecuteReaderAsync();
+            var rows = new List<object>();
+            while(await r.ReadAsync()) rows.Add(new {id=r.GetInt64(0), effectiveDate=r.GetDateTime(1).ToString("yyyy-MM-dd"), recordedAt=r.GetDateTime(2), reason=r.GetString(3), actor=r.GetString(4), reversesId=r.IsDBNull(5)?(long?)null:r.GetInt64(5), clients=r.GetInt32(6), status=r.GetDateTime(1).Date>Today().ToDateTime(TimeOnly.MinValue)?"Programada":"Aplicada"});
+            return Results.Ok(rows);
+        });
+
+        group.MapGet("/operations/{id:long}", async (long id) =>
+        {
+            await using var c = await Open(connectionString);
+            using var cmd = new SqlCommand("""
+                select c.Code,c.Name,old.UserName,next.UserName
+                from dbo.CommercialPortfolioChanges d join dbo.Clients c on c.Id=d.ClientId
+                left join dbo.Users old on old.Id=d.PreviousUserId left join dbo.Users next on next.Id=d.SellerUserId
+                where d.OperationId=@id order by c.Code
+                """, c);
+            cmd.Parameters.AddWithValue("@id",id);
+            using var r = await cmd.ExecuteReaderAsync();
+            var rows=new List<object>();
+            while(await r.ReadAsync()) rows.Add(new {code=r.GetString(0),name=r.GetString(1),previous=r.IsDBNull(2)?null:r.GetString(2),next=r.IsDBNull(3)?null:r.GetString(3)});
+            return Results.Ok(rows);
+        });
+
+        group.MapPost("/preview", async (PortfolioRequest x) => await Change(connectionString,x,0,true,null));
+        group.MapPost("/read-distribution",async (IFormFile file,DateOnly effectiveDate) =>
+        {
+            if(file.Length is <=0 or > 5_000_000 || Path.GetExtension(file.FileName).ToLowerInvariant() is not (".xls" or ".xlsx"))
+                return Results.BadRequest(new{message="Selecciona un archivo Excel de hasta 5 MB."});
+            var proposed=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+                using var source=file.OpenReadStream();
+                using var excel=ExcelReaderFactory.CreateReader(source);
+                string Cell(int i)=>i<excel.FieldCount?(Convert.ToString(excel.GetValue(i),System.Globalization.CultureInfo.InvariantCulture)??"").Trim():"";
+                if(!excel.Read())return Results.BadRequest(new{message="El archivo está vacío."});
+                var headers=Enumerable.Range(0,excel.FieldCount).Select(i=>Cell(i).ToUpperInvariant()).ToList();
+                var clientColumn=headers.IndexOf("CODIGO_CLIENTE");var sellerColumn=headers.IndexOf("CODIGO_VENDEDOR");
+                if(clientColumn<0 || sellerColumn<0)return Results.BadRequest(new{message="Se requieren las columnas CODIGO_CLIENTE y CODIGO_VENDEDOR como texto."});
+                while(excel.Read())
+                {
+                    var client=Cell(clientColumn);var seller=Cell(sellerColumn);
+                    if(client.Length==0 && seller.Length==0)continue;
+                    if(proposed.Count>=10000 || client.Length is 0 or >30 || seller.Length is 0 or >30 ||
+                        excel.GetValue(clientColumn) is not string || excel.GetValue(sellerColumn) is not string ||
+                        !proposed.TryAdd(client,seller))
+                        return Results.BadRequest(new{message=$"Fila {excel.Depth+1}: código inválido, numérico o repetido. Conserva los ceros iniciales y usa texto."});
+                }
+            }
+            catch(Exception e) when(e is not OperationCanceledException)
+            {
+                return Results.BadRequest(new{message="No se pudo leer el archivo Excel."});
+            }
+            if(proposed.Count==0)return Results.BadRequest(new{message="El archivo no tiene clientes para asignar."});
+            await using var c=await Open(connectionString);
+            using var cmd=new SqlCommand("""
+                with codes as (
+                    select x.SellerCode,min(x.UserId) UserId
+                    from UserSellerCodes x join Users u on u.Id=x.UserId and u.Active=1 and u.Role='Seller'
+                    group by x.SellerCode having count(distinct x.UserId)=1
+                )
+                select v.[key],v.value,p.ClientId,p.SellerUserId,c.UserId,p.ClientName
+                from openjson(@rows) v left join dbo.fn_CommercialPortfolio(@effective) p on p.ClientCode=v.[key]
+                left join codes c on c.SellerCode=v.value
+                """,c);
+            cmd.Parameters.AddWithValue("@rows",JsonSerializer.Serialize(proposed));
+            cmd.Parameters.AddWithValue("@effective",effectiveDate.ToDateTime(TimeOnly.MinValue));
+            using var r=await cmd.ExecuteReaderAsync();
+            var errors=new List<object>();var changes=new List<object>();var unchanged=0;
+            while(await r.ReadAsync())
+            {
+                var client=NullableInt(r,2);var previous=NullableInt(r,3);var next=NullableInt(r,4);
+                if(client is null || next is null)errors.Add(new{clientCode=r.GetString(0),sellerCode=r.GetString(1),message=client is null?"Cliente desconocido":"Código sin un vendedor activo inequívoco"});
+                else if(previous==next)unchanged++;
+                else changes.Add(new{clientId=client,previousUserId=previous,sellerUserId=next,code=r.GetString(0),name=r.GetString(5)});
+            }
+            return Results.Ok(new{changes,errors,unchanged});
+        }).DisableAntiforgery();
+        group.MapPost("/operations", async (PortfolioRequest x,HttpContext h) => await Change(connectionString,x,Actor(h),false,null));
+        group.MapPost("/operations/{id:long}/reverse", async (long id,PortfolioReverse x,HttpContext h) =>
+        {
+            await using var c = await Open(connectionString);
+            using var cmd = new SqlCommand("select ClientId,PreviousUserId,SellerUserId from dbo.CommercialPortfolioChanges where OperationId=@id",c);
+            cmd.Parameters.AddWithValue("@id",id);
+            using var r=await cmd.ExecuteReaderAsync();
+            var changes=new List<PortfolioMove>();
+            while(await r.ReadAsync()) changes.Add(new(r.GetInt32(0),NullableInt(r,1),NullableInt(r,2)));
+            if(changes.Count==0)return Results.NotFound();
+            return await Change(connectionString,new(x.EffectiveDate,x.Reason,x.EffectiveDate,changes),Actor(h),false,id);
+        });
+    }
+
+    private static async Task<IResult> Change(string cs,PortfolioRequest x,int actor,bool preview,long? reverses)
+    {
+        if (x.EffectiveDate.Year < 2000 || x.EffectiveDate.Year > 2100 || x.Cutoff.Year < 2000 || x.Cutoff.Year > 2100 ||
+            x.Changes is not { Count: > 0 and <= 10000 } || x.Changes.Select(v=>v.ClientId).Distinct().Count()!=x.Changes.Count ||
+            string.IsNullOrWhiteSpace(x.Reason) || x.Reason.Trim().Length>500)
+            return Results.BadRequest(new { message="Indica fechas válidas, motivo y hasta 10 000 clientes únicos." });
+        await using var c=await Open(cs);
+        await using var tx=(SqlTransaction)await c.BeginTransactionAsync(IsolationLevel.Serializable);
+        using var check=Command($"""
+            select count(*) from {Proposed} v
+            left join dbo.fn_CommercialPortfolio(@effective) p on p.ClientId=v.ClientId
+            left join dbo.Users u on u.Id=v.SellerUserId and u.Active=1 and u.Role='Seller'
+            where p.ClientId is null or (v.SellerUserId is not null and u.Id is null)
+              or isnull(p.SellerUserId,0)<>isnull(v.PreviousUserId,0)
+              or isnull(v.SellerUserId,0)=isnull(v.PreviousUserId,0)
+              or exists(select 1 from dbo.CommercialPortfolioChanges d
+                join dbo.CommercialPortfolioOperations o on o.Id=d.OperationId
+                where d.ClientId=v.ClientId and (o.EffectiveDate>@effective or (@reverses is not null and o.Id>@reverses)))
+              or (@reverses is not null and not exists(select 1 from dbo.CommercialPortfolioOperations
+                where Id=@reverses and EffectiveDate<=@effective))
+              or exists(select 1 from dbo.CommercialPortfolioOperations where ReversesId=@reverses)
+            """);
+        if ((int)(await check.ExecuteScalarAsync())!>0)
+            return Results.Conflict(new {message="Hay clientes con asignaciones modificadas, fechas incompatibles, destinos inactivos o cambios sin efecto. Actualiza la cartera."});
+
+        if (preview)
+        {
+            using var summarize=Command($"""
+                with previous as (
+                    select p.ClientId,p.SellerUserId OwnerId,
+                           case when v.ClientId is null then p.SellerUserId else v.SellerUserId end NextId
+                    from dbo.fn_CommercialPortfolio(@effective) p
+                    left join {Proposed} v on v.ClientId=p.ClientId
+                ), events as (
+                    select OwnerId UserId,1 PreviousCount,case when isnull(OwnerId,0)=isnull(NextId,0) then 1 else 0 end Kept,
+                           0 Gained,case when isnull(OwnerId,0)<>isnull(NextId,0) then 1 else 0 end Lost,
+                           0 PreviousAmount,0 GainAmount,0 LostAmount
+                    from previous
+                    union all
+                    select NextId,0,0,1,0,0,0,0 from previous where isnull(OwnerId,0)<>isnull(NextId,0)
+                    union all
+                    select try_convert(int,substring(b.ColumnKey,6,20)),0,0,0,0,b.Amount,0,
+                           case when b.ColumnKey<>a.ColumnKey then b.Amount else 0 end
+                    from dbo.fn_CommercialHistorical(@first,dateadd(day,1,@cutoff),@effective,0,N'[]') b
+                    join dbo.fn_CommercialHistorical(@first,dateadd(day,1,@cutoff),@effective,0,@changes) a
+                      on a.SourceDataset=b.SourceDataset and a.SourceRow=b.SourceRow
+                    where b.Category='LICORES' and (b.ColumnKey like 'USER:%' or b.ColumnKey='UNASSIGNED')
+                    union all
+                    select try_convert(int,substring(a.ColumnKey,6,20)),0,0,0,0,0,a.Amount,0
+                    from dbo.fn_CommercialHistorical(@first,dateadd(day,1,@cutoff),@effective,0,N'[]') b
+                    join dbo.fn_CommercialHistorical(@first,dateadd(day,1,@cutoff),@effective,0,@changes) a
+                      on a.SourceDataset=b.SourceDataset and a.SourceRow=b.SourceRow
+                    where b.ColumnKey<>a.ColumnKey
+                )
+                select coalesce(u.UserName,N'Sin cartera'),sum(PreviousCount),sum(Kept),sum(Gained),sum(Lost),
+                       sum(PreviousAmount),sum(GainAmount),sum(LostAmount)
+                from events e left join dbo.Users u on u.Id=e.UserId group by e.UserId,u.UserName order by 1
+                """);
+            summarize.Parameters.AddWithValue("@first",new DateTime(x.Cutoff.Year,x.Cutoff.Month,1));
+            summarize.Parameters.AddWithValue("@cutoff",x.Cutoff.ToDateTime(TimeOnly.MinValue));
+            using var r=await summarize.ExecuteReaderAsync();
+            var rows=new List<PortfolioImpact>();
+            while(await r.ReadAsync())
+            {
+                var previous=r.GetInt32(1); var gained=r.GetInt32(3); var lost=r.GetInt32(4);
+                var before=r.GetDecimal(5); var gain=r.GetDecimal(6); var loss=r.GetDecimal(7);
+                rows.Add(new(r.GetString(0),previous,r.GetInt32(2),gained,lost,previous+gained-lost,before,gain,loss,before+gain-loss));
+            }
+            await r.CloseAsync();
+            using var total=Command("""
+                select (select coalesce(sum(Amount),0) from dbo.fn_CommercialHistorical(@first,dateadd(day,1,@cutoff),@effective,0,N'[]')),
+                       (select coalesce(sum(Amount),0) from dbo.fn_CommercialHistorical(@first,dateadd(day,1,@cutoff),@effective,0,@changes))
+                """);
+            total.Parameters.AddWithValue("@first",new DateTime(x.Cutoff.Year,x.Cutoff.Month,1));
+            total.Parameters.AddWithValue("@cutoff",x.Cutoff.ToDateTime(TimeOnly.MinValue));
+            using var sums=await total.ExecuteReaderAsync();
+            await sums.ReadAsync();
+            var original=sums.GetDecimal(0);
+            var adjusted=sums.GetDecimal(1);
+            await sums.CloseAsync();
+            await tx.CommitAsync();
+            return Results.Ok(new {rows,totalBefore=original,totalAfter=adjusted});
+        }
+        using var write=Command($"""
+            insert dbo.CommercialPortfolioOperations(EffectiveDate,Reason,ActorUserId,ReversesId)
+                values(@effective,@reason,@actor,@reverses);
+            declare @operation bigint=scope_identity();
+            insert dbo.CommercialPortfolioChanges(OperationId,ClientId,PreviousUserId,SellerUserId)
+                select @operation,ClientId,PreviousUserId,SellerUserId from {Proposed};
+            select @operation;
+            """);
+        write.Parameters.AddWithValue("@reason",x.Reason.Trim());
+        write.Parameters.AddWithValue("@actor",actor);
+        var id=(long)(await write.ExecuteScalarAsync())!;
+        await tx.CommitAsync();
+        return Results.Ok(new {id});
+
+        SqlCommand Command(string sql)
+        {
+            var cmd=new SqlCommand(sql,c,tx);
+            cmd.Parameters.AddWithValue("@effective",x.EffectiveDate.ToDateTime(TimeOnly.MinValue));
+            cmd.Parameters.AddWithValue("@changes",JsonSerializer.Serialize(x.Changes,Json));
+            cmd.Parameters.Add("@reverses",SqlDbType.BigInt).Value=(object?)reverses??DBNull.Value;
+            return cmd;
+        }
+    }
+
+    internal static DateOnly Today() => DateOnly.FromDateTime(DateTime.UtcNow.AddHours(-5));
+    private static int Actor(HttpContext h) => int.Parse(h.User.FindFirst("uid")!.Value);
+    private static int? NullableInt(SqlDataReader r,int i) => r.IsDBNull(i)?null:r.GetInt32(i);
+    private static async Task<SqlConnection> Open(string cs)
+    {
+        var c=new SqlConnection(cs);
+        try { await c.OpenAsync(); return c; }
+        catch { await c.DisposeAsync(); throw; }
+    }
+}
+
+public sealed record PortfolioMove(int ClientId,int? SellerUserId,int? PreviousUserId);
+public sealed record PortfolioRequest(DateOnly EffectiveDate,string Reason,DateOnly Cutoff,List<PortfolioMove> Changes);
+public sealed record PortfolioReverse(DateOnly EffectiveDate,string Reason);
+public sealed record PortfolioImpact(string Seller,int Previous,int Kept,int Gained,int Lost,int NewCount,decimal Before,decimal Gain,decimal Loss,decimal After);
+public sealed record CommercialRule(string? Source,string? SellerCode,string? Target,string? Reason);
