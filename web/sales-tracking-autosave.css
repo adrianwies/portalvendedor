@@ -1,0 +1,119 @@
+.st-matrix-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 9px;
+}
+.st-module .st-matrix-heading h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: .875rem;
+}
+.st-matrix-heading h3 svg { width: 17px; height: 17px; color: var(--theme-accent); }
+.st-matrix-operational > .st-matrix-heading {
+  margin: 0;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--theme-border);
+  background: var(--theme-surface-raised);
+}
+.st-save-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: color-mix(in srgb,var(--theme-muted) 82%,var(--theme-text));
+  font-size: .75rem;
+}
+.st-save-state > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  background: color-mix(in srgb, currentColor 6%, var(--theme-surface));
+  line-height: 1.35;
+  font-weight: 600;
+}
+.st-save-state > span::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.st-save-state.is-saved > span { color: #146044; }
+.st-save-state.is-saving > span { color: var(--theme-accent); }
+.st-save-state.is-error > span, .st-amount-validation { color: #9b242b; }
+html[data-theme="dark"] .st-save-state.is-saved > span { color: #83deaf; }
+html[data-theme="dark"] :is(.st-save-state.is-error > span,.st-amount-validation) { color: #ffabb0; }
+.st-save-state button, .st-amount-validation button {
+  min-height: 24px;
+  border: 0;
+  padding: 2px 4px;
+  background: transparent;
+  color: var(--theme-accent);
+  font: inherit;
+  text-decoration: underline;
+}
+.st-save-state button:focus-visible, .st-amount-validation button:focus-visible {
+  outline: 2px solid var(--theme-accent);
+  outline-offset: 1px;
+}
+.st-amount-editor { min-width: 0; }
+.st-module .st-matrix.st-matrix-operational thead th:not(:first-child) {
+  padding-inline: 8px;
+  text-align: center;
+}
+.st-module .st-matrix.st-matrix-operational thead th button {
+  width: 100%;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 2px 3px;
+  gap: 6px;
+  line-height: 1.2;
+}
+.st-module .st-matrix.st-matrix-operational thead th button > i {
+  border-radius: 7px;
+}
+.st-module .st-matrix.st-matrix-operational thead th button > span {
+  text-align: center;
+}
+.st-module .st-matrix.st-matrix-operational .st-amount-editor .st-input {
+  border-color: var(--theme-border-strong);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.st-module .st-matrix.st-matrix-operational .st-amount-editor .st-input:focus-within {
+  border-color: var(--theme-accent);
+  box-shadow: 0 0 6px 1px color-mix(in srgb, var(--theme-accent) 26%, transparent);
+}
+/* The wrapper draws the only focus indicator; the global input styles also add one. */
+.st-module .st-matrix.st-matrix-operational .st-amount-editor .st-input input {
+  width: 100%;
+  min-width: 0;
+  padding-inline: clamp(8px, 1vw, 12px) !important;
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.st-module .st-matrix .st-amount-editor input::placeholder { color: var(--theme-muted); opacity: .8; }
+.st-module .st-matrix.st-matrix-operational .st-amount-editor .st-input:has(input[aria-invalid="true"]) { border-color: #9b242b; }
+html[data-theme="dark"] .st-module .st-matrix.st-matrix-operational .st-amount-editor .st-input:has(input[aria-invalid="true"]) { border-color: #ffabb0; }
+.st-amount-validation { padding-top: 3px; font-size: .675rem; line-height: 1.25; white-space: normal; text-align: left; }
+.st-amount-validation button { display: block; text-align: left; }
+@media (prefers-reduced-motion: reduce) {
+  .st-module .st-matrix.st-matrix-operational .st-amount-editor .st-input { transition: none; }
+}
+@media (forced-colors: active) {
+  .st-module .st-matrix.st-matrix-operational .st-amount-editor .st-input:focus-within {
+    outline: 1px solid Highlight;
+    outline-offset: 1px;
+  }
+}

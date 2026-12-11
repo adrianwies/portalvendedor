@@ -1,0 +1,42 @@
+.search-combobox { display: grid; gap: 4px; min-width: 0; }
+.search-combobox > label { font-weight: 600; }
+.search-combobox-control {
+  display: flex; align-items: center; min-height: 38px; min-width: 0;
+  border: 1px solid var(--theme-border-strong); border-radius: 8px; background: var(--theme-surface);
+}
+.search-combobox-control:focus-within, .search-combobox-control[data-open=true] {
+  border-color: var(--theme-accent);
+  box-shadow: 0 0 7px color-mix(in srgb,var(--theme-accent) 24%,transparent);
+}
+.search-combobox .search-combobox-control input[role=combobox],
+html[data-theme=dark] .search-combobox .search-combobox-control input[role=combobox]:focus {
+  flex: 1; width: 100%; min-width: 0; min-height: 36px; padding: 4px 9px !important;
+  border: 0 !important; outline: none !important; box-shadow: none !important;
+  background: transparent !important; color: var(--theme-text); font: inherit;
+}
+.search-combobox .search-combobox-control button {
+  flex: none; display: grid; place-items: center; width: 36px; min-height: 34px;
+  margin: 0; padding: 0; border: 0; background: transparent; color: var(--theme-muted);
+}
+.search-combobox-control button svg, .search-combobox-menu svg { width: 16px; height: 16px; }
+.search-combobox-control[data-open=true] button svg { transform: rotate(180deg); }
+.search-combobox-menu {
+  position: fixed; z-index: 1000; overflow: auto; overscroll-behavior: contain;
+  box-sizing: border-box; padding: 4px; border: 1px solid var(--theme-border);
+  border-radius: 9px; background: var(--theme-surface); color: var(--theme-text);
+  box-shadow: 0 8px 24px rgb(15 34 54 / 20%); font-size: .875rem;
+}
+.search-combobox-menu [role=option] {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 34px; padding: 5px 8px; border-radius: 5px; cursor: pointer; overflow-wrap: anywhere;
+}
+.search-combobox-menu [role=option][data-active=true] {
+  background: color-mix(in srgb,var(--theme-accent) 14%,var(--theme-surface)); color: var(--theme-text-strong);
+}
+.search-combobox-menu [role=option][aria-selected=true] { font-weight: 700; color: var(--theme-accent); }
+.search-combobox-menu small { display: block; font-size: .73rem; color: var(--theme-text); }
+.search-combobox-menu p { margin: 0; padding: 8px; }
+@media(forced-colors: active) {
+  .search-combobox-control:focus-within { outline: 1px solid Highlight; }
+  .search-combobox-menu [role=option][data-active=true] { outline: 1px solid Highlight; outline-offset: -1px; }
+}

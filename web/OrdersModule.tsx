@@ -240,6 +240,13 @@ export function OrdersModule({ user = { role: "Seller" } }: { user?: any }) {
   useEffect(() => {
     if (user.role === "Admin") request("/users").then(setUsers);
   }, [user.role]);
+  useEffect(()=>{
+    const orderId=sessionStorage.getItem("demo.openOrderId");
+    if(!orderId)return;
+    sessionStorage.removeItem("demo.openOrderId");
+    request(`/workflow/orders/${encodeURIComponent(orderId)}`)
+      .then(setDetail).catch(()=>setMessage("No se pudo abrir la orden seleccionada."));
+  },[]);
   useEffect(()=>{const openNumber=async(number:string)=>{const order=orders.find(x=>x.number===number);if(!order)return;sessionStorage.removeItem("demo.openOrder");try{setDetail(await request(`/workflow/orders/${order.id}`))}catch(e:any){setMessage(e.message)}};const stored=sessionStorage.getItem("demo.openOrder");if(stored)void openNumber(stored);const handler=(e:Event)=>void openNumber((e as CustomEvent<string>).detail);window.addEventListener("demo:open-order",handler);return()=>window.removeEventListener("demo:open-order",handler)},[orders]);
   const filtered = useMemo(
     () =>

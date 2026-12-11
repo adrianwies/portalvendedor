@@ -67,7 +67,15 @@ export function AppShell() {
   useEffect(() => {
     if (!user) return;
     const url = new URL(location.href),
-      number = url.searchParams.get("orderNumber");
+      number = url.searchParams.get("orderNumber"),
+      orderId = url.searchParams.get("orderId");
+    if (orderId && /^[1-9]\d{0,9}$/.test(orderId)) {
+      sessionStorage.setItem("demo.openOrderId", orderId);
+      setView("orders");
+      url.searchParams.delete("orderId");
+      history.replaceState({}, "", url.pathname + url.search + url.hash);
+      return;
+    }
     if (number) {
       sessionStorage.setItem("demo.openOrder", number);
       setView("orders");

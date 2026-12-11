@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { CommercialMovementDialog } from "./CommercialMovementDialog";
+import { CommercialMovements } from "./CommercialMovements";
 import "./commercial-portfolio.css";
 
 type Batch={id:string;file:string;actor:string;createdAt:string;appliedCount:number|null;reason:string|null};
@@ -18,6 +20,13 @@ async function read<T>(path:string,init?:RequestInit):Promise<T>{
 }
 
 export function CommercialHistoricalSettings(){
+  const [reviewMonth,setReviewMonth]=useState(()=>new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Lima",year:"numeric",month:"2-digit"}).format(new Date()));
+  const [reviewPeriod,setReviewPeriod]=useState<{from:string;to:string}>();
+  const review=()=>{
+    const [year,month]=reviewMonth.split("-").map(Number);
+    if(!year||!month)return;
+    setReviewPeriod({from:reviewMonth+"-01",to:new Date(Date.UTC(year,month,0)).toISOString().slice(0,10)});
+  };
   const [section,setSection]=useState<"imports"|"rules">("imports"),[batches,setBatches]=useState<Batch[]>([]);
   const [rules,setRules]=useState<Rule[]>([]),[report,setReport]=useState<Report>(),[sourceRow,setSourceRow]=useState<unknown>();
   const [page,setPage]=useState(1),[reason,setReason]=useState(""),[allow,setAllow]=useState(false),[file,setFile]=useState<File>();
@@ -40,6 +49,14 @@ export function CommercialHistoricalSettings(){
     setReport(await read<Report>(`${importPath}/${id}?page=${p}`));setPage(p);setSourceRow(undefined);
   };
   return <section className="commercial-portfolio">
+    <div className="portfolio-toolbar">
+      <label>Mes de revisión<input type="month" value={reviewMonth} onChange={e=>setReviewMonth(e.target.value)}/></label>
+      <button type="button" disabled={!reviewMonth} onClick={review}>Revisar movimientos sin clasificar</button>
+    </div>
+    {reviewPeriod&&<CommercialMovementDialog title="Movimientos sin clasificar" period={`${reviewPeriod.from} a ${reviewPeriod.to}`} close={()=>setReviewPeriod(undefined)}>
+      <CommercialMovements {...reviewPeriod} column="UNCLASSIFIED" portfolioDate="" original={false}
+        includeFood includeCleaning columnNames={{UNCLASSIFIED:"Pendiente de revisión"}}/>
+    </CommercialMovementDialog>}
     <div className="portfolio-toolbar"><button aria-pressed={section==="imports"} onClick={()=>setSection("imports")}>Histórico de ventas</button><button aria-pressed={section==="rules"} onClick={()=>setSection("rules")}>Reglas de seguimiento</button></div>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     {section==="imports"?<>
@@ -78,7 +95,7 @@ export function CommercialHistoricalSettings(){
       <div className="portfolio-toolbar">
         <label>Categoría de origen<input value={rule.source} maxLength={100} onChange={e=>setRule({...rule,source:e.target.value})}/></label>
         <label>Código comercial (opcional)<input value={rule.sellerCode} maxLength={30} onChange={e=>setRule({...rule,sellerCode:e.target.value})}/></label>
-        <label>Clasificar como<select value={rule.target} onChange={e=>setRule({...rule,target:e.target.value})}><option value="">Volver a regla general</option>{["LICORES","ALIMENTOS","LIMPIEZA","AUTOSERVICIOS","OFICINA","OTROS"].map(x=><option key={x}>{x}</option>)}</select></label>
+        <label>Clasificar como<select value={rule.target} onChange={e=>setRule({...rule,target:e.target.value})}><option value="">Volver a regla general</option>{["LICORES","ALIMENTOS","LIMPIEZA","OFICINA","OTROS"].map(x=><option key={x}>{x}</option>)}</select></label>
         <label>Motivo<input value={rule.reason} maxLength={500} onChange={e=>setRule({...rule,reason:e.target.value})}/></label>
         <button disabled={busy||!rule.source.trim()||rule.reason.trim().length<5} onClick={()=>void run(async()=>{
           await read(rulesPath,post({...rule,target:rule.target||null}));setRules(await read(rulesPath));setNotice("Regla registrada.");

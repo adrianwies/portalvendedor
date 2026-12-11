@@ -15,8 +15,8 @@ export class CommercialMovementBoundary extends Component<{children:ReactNode},{
   }
 }
 
-export function CommercialMovementDialog({title,period,amount,close,children}:{
-  title:string;period:string;amount?:number;close:()=>void;children:ReactNode;
+export function CommercialMovementDialog({title,period,amount,close,children,className="",icon,summary}:{
+  title:string;period:string;amount?:number;close:()=>void;children:ReactNode;className?:string;icon?:ReactNode;summary?:ReactNode;
 }){
   const ref=useRef<HTMLDialogElement>(null);
   const titleId=useId();
@@ -32,12 +32,13 @@ export function CommercialMovementDialog({title,period,amount,close,children}:{
       if(previous instanceof HTMLElement && previous.isConnected)previous.focus({preventScroll:true});
     };
   },[]);
-  return createPortal(<dialog ref={ref} className="cm-dialog" aria-labelledby={titleId}
-    onCancel={event=>{event.preventDefault();close();}}>
+  return createPortal(<dialog ref={ref} className={`cm-dialog ${className}`} aria-labelledby={titleId}
+    onCancel={event=>{event.preventDefault();event.stopPropagation();close();}}>
     <div className="cm-shell">
       <header className="cm-header">
-        <div><h2 id={titleId}>{title}</h2><p>{period}</p></div>
+        <div>{icon}<h2 id={titleId}>{title}</h2><p>{period}</p></div>
         {amount!==undefined&&<div className="cm-amount"><small>Total seleccionado</small><strong>S/ {amount.toLocaleString("es-PE",{minimumFractionDigits:2,maximumFractionDigits:2})}</strong></div>}
+        {summary}
         <button type="button" className="cm-close" onClick={close} aria-label="Cerrar ventana"><X size={19}/></button>
       </header>
       <CommercialMovementBoundary>{children}</CommercialMovementBoundary>

@@ -33,7 +33,7 @@ BEGIN
 END;
 -- La primera migración agrupa por nombre existente; Administración puede reasignar después.
 DECLARE @admin int=(SELECT TOP 1 Id FROM dbo.Users WHERE Role='Admin' ORDER BY Id);
-IF @admin IS NOT NULL
+IF @admin IS NOT NULL AND COL_LENGTH('dbo.SalesTrackingGroups','SellerUserId') IS NULL
 BEGIN
  INSERT dbo.SalesTrackingGroups(Name,GroupType)
  SELECT LEFT(LTRIM(RTRIM(u.UserName)),120),'Seller' FROM dbo.Users u WHERE u.Role='Seller' AND u.Active=1 AND EXISTS(SELECT 1 FROM dbo.UserSellerCodes us WHERE us.UserId=u.Id) AND NOT EXISTS(SELECT 1 FROM dbo.SalesTrackingGroups g WHERE g.Name=LEFT(LTRIM(RTRIM(u.UserName)),120));

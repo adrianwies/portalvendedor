@@ -41,25 +41,42 @@ BEGIN TRY
         (5,@c1,@oldCode,'MENAJE',11),(6,@c1,@oldCode,'ALIMENTOS',14),
         (7,@c1,@oldCode,'ART.LIMPIEZA',21),(8,@c1,@retail,'LICORES',31),
         (9,@c1,@office,'LICORES',41),(10,@c4,'TEST_UNLINKED','LICORES',9),
-        (11,@c4,@oldCode,'SIN CATEGORIA',7),(12,@c1,@oldCode,'OTROS',-2)
+        (11,@c4,@oldCode,'SIN CATEGORIA',7),(12,@c1,@oldCode,'OTROS',-2),
+        (13,@c1,@office,'ALIMENTOS',5),(14,@c1,@office,'ART.LIMPIEZA',6),
+        (15,@c1,@office,'MENAJE',7),(16,@c1,@retail,'ALIMENTOS',8),
+        (17,@c1,@retail,'MENAJE',9),(18,@c1,@retail,'ART.LIMPIEZA',10)
     ) v(RowId,ClientId,Seller,Category,Amount) JOIN Clients c ON c.Id=v.ClientId;
 
     DECLARE @before decimal(19,2)=(SELECT SUM(Amount) FROM dbo.fn_CommercialHistorical('20881101','20881201','20881130',0,N'[]') WHERE SourceDataset=@dataset);
-    IF @before<>287 THROW 51001,'Total original incorrecto',1;
+    IF @before<>332 THROW 51001,'Total original incorrecto',1;
     INSERT CommercialPortfolioOperations(EffectiveDate,Reason,ActorUserId) VALUES('20250101','Redistribución parcial',@a); SET @changed=SCOPE_IDENTITY();
     INSERT CommercialPortfolioChanges(OperationId,ClientId,PreviousUserId,SellerUserId)
         VALUES(@changed,@c1,@a,@b),(@changed,@c2,@b,@a),(@changed,@c5,@a,@new);
     SELECT * INTO #actual FROM dbo.fn_CommercialHistorical('20881101','20881201','20250101',0,N'[]') WHERE SourceDataset=@dataset;
-    IF (SELECT SUM(Amount) FROM #actual)<>@before OR (SELECT COUNT(*) FROM #actual)<>12 THROW 51002,'Se duplicaron o perdieron movimientos',1;
+    IF (SELECT SUM(Amount) FROM #actual)<>@before OR (SELECT COUNT(*) FROM #actual)<>18 THROW 51002,'Se duplicaron o perdieron movimientos',1;
     IF (SELECT SUM(Amount) FROM #actual WHERE ColumnKey=CONCAT('USER:',@a))<>75 OR
        (SELECT SUM(Amount) FROM #actual WHERE ColumnKey=CONCAT('USER:',@b))<>80 THROW 51003,'Transferencia o códigos múltiples incorrectos',1;
-    IF (SELECT SUM(Amount) FROM #actual WHERE ColumnKey='BRAND:ALIMENTOS')<>25 OR
-       (SELECT SUM(Amount) FROM #actual WHERE ColumnKey='BRAND:LIMPIEZA')<>21 OR
+    IF (SELECT SUM(Amount) FROM #actual WHERE ColumnKey='BRAND:ALIMENTOS')<>42 OR
+       (SELECT SUM(Amount) FROM #actual WHERE ColumnKey='BRAND:LIMPIEZA')<>31 OR
        (SELECT SUM(Amount) FROM #actual WHERE ColumnKey='BRAND:AUTOSERVICIOS')<>31 OR
-       (SELECT SUM(Amount) FROM #actual WHERE ColumnKey='BRAND:OFICINA')<>41 OR
+       (SELECT SUM(Amount) FROM #actual WHERE ColumnKey='BRAND:OFICINA')<>59 OR
        (SELECT SUM(Amount) FROM #actual WHERE ColumnKey='BRAND:OTROS')<>-2 OR
        (SELECT SUM(Amount) FROM #actual WHERE ColumnKey='UNASSIGNED')<>9 OR
        (SELECT SUM(Amount) FROM #actual WHERE ColumnKey='UNCLASSIFIED')<>7 THROW 51004,'Clasificación incorrecta',1;
+    IF EXISTS (
+        SELECT SourceRow,ColumnKey,Category FROM #actual WHERE SourceRow IN (5,8,13,14,15,16,17,18)
+        EXCEPT
+        SELECT * FROM (VALUES
+            (5,'BRAND:ALIMENTOS','ALIMENTOS'),(8,'BRAND:AUTOSERVICIOS','LICORES'),
+            (13,'BRAND:OFICINA','ALIMENTOS'),(14,'BRAND:OFICINA','LIMPIEZA'),(15,'BRAND:OFICINA','ALIMENTOS'),
+            (16,'BRAND:ALIMENTOS','ALIMENTOS'),(17,'BRAND:ALIMENTOS','ALIMENTOS'),(18,'BRAND:LIMPIEZA','LIMPIEZA')
+        ) expected(SourceRow,ColumnKey,Category)
+    ) THROW 51013,'Prioridad comercial incorrecta',1;
+    IF NOT EXISTS (
+        SELECT 1 FROM CommercialPortfolioOperations o JOIN CommercialPortfolioChanges d ON d.OperationId=o.Id
+        WHERE o.Id=@changed AND o.ActorUserId=@a AND o.RecordedAt IS NOT NULL
+          AND d.ClientId=@c1 AND d.PreviousUserId=@a AND d.SellerUserId=@b
+    ) THROW 51014,'Auditoria de cartera incompleta',1;
     IF (SELECT SUM(Amount) FROM dbo.fn_CommercialHistorical('20881101','20881201','20250101',1,N'[]') WHERE SourceDataset=@dataset AND ColumnKey=CONCAT('USER:',@a))<>105 THROW 51005,'Vendedor original incorrecto',1;
     IF NOT EXISTS(SELECT 1 FROM dbo.fn_CommercialPortfolio('20250101') WHERE ClientId=@c5 AND SellerUserId=@new)
        OR NOT EXISTS(SELECT 1 FROM dbo.fn_CommercialPortfolio('20241231') WHERE ClientId=@c5 AND SellerUserId=@a) THROW 51006,'Cartera a fecha incorrecta',1;

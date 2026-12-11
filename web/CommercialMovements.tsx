@@ -60,7 +60,7 @@ export function CommercialMovements({from,to,portfolioDate,original,column,inclu
   return <section className="cm-body" aria-busy={loading}>
     <div className="cm-toolbar">
       <label>Buscar movimiento<input value={search} placeholder="Código, cliente, producto o documento" onChange={e=>{setSearch(e.target.value);setPage(1)}}/></label>
-      <label>Línea comercial<select value={category} onChange={e=>{setCategory(e.target.value);setPage(1)}}><option value="">Todas</option>{["LICORES","ALIMENTOS","LIMPIEZA","AUTOSERVICIOS","OFICINA","OTROS"].map(x=><option key={x}>{x}</option>)}</select></label>
+      <label>Línea comercial<select value={category} onChange={e=>{setCategory(e.target.value);setPage(1)}}><option value="">Todas</option>{["LICORES","ALIMENTOS","LIMPIEZA","RETAIL","OFICINA","OTROS"].map(x=><option key={x}>{x}</option>)}</select></label>
       <label>Origen<select value={origin} onChange={e=>{setOrigin(e.target.value);setPage(1)}}><option value="">Todos</option><option value="historic">Histórico</option><option value="orders">Pedidos entregados</option></select></label>
       <button type="button" onClick={()=>void exportMovements()} disabled={loading||exporting||!report?.count}>{exporting?"Exportando…":"Exportar a Excel"}</button>
     </div>

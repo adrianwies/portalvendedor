@@ -2,7 +2,8 @@ SET XACT_ABORT ON;
 SET QUOTED_IDENTIFIER ON;
 BEGIN TRANSACTION;
 -- Repara únicamente la inicialización defectuosa anterior; no toca una configuración ya utilizada.
-IF (SELECT COUNT(*) FROM dbo.SalesTrackingGroups WHERE Active=1)>20 AND NOT EXISTS(SELECT 1 FROM dbo.SalesTrackingGroupAudit)
+IF COL_LENGTH('dbo.SalesTrackingGroups','SellerUserId') IS NULL
+ AND (SELECT COUNT(*) FROM dbo.SalesTrackingGroups WHERE Active=1)>20 AND NOT EXISTS(SELECT 1 FROM dbo.SalesTrackingGroupAudit)
 BEGIN
  DELETE dbo.SalesTrackingGroupEntries;
  DELETE dbo.SalesTrackingGroupCodes;

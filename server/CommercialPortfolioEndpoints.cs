@@ -13,6 +13,7 @@ public static class CommercialPortfolioEndpoints
 
     public static void MapCommercialPortfolio(this WebApplication app, string connectionString)
     {
+        CommercialSalesDocuments.Map(app, connectionString);
         var group = app.MapGroup("/api/commercial-portfolio").RequireAuthorization(p => p.RequireRole("Admin"));
         group.MapGet("/template",()=>Results.File(CommercialHistoricalImports.Template(["CODIGO_CLIENTE","CODIGO_VENDEDOR"]),
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","plantilla-distribucion.xlsx"));
@@ -34,7 +35,7 @@ public static class CommercialPortfolioEndpoints
             var category=(rule.Source??"").Trim().ToUpperInvariant();var code=(rule.SellerCode??"").Trim().ToUpperInvariant();
             var reason=(rule.Reason??"").Trim();
             if(category.Length is <1 or >100 || code.Length>30 || reason.Length is <5 or >500 ||
-                rule.Target is not (null or "LICORES" or "ALIMENTOS" or "LIMPIEZA" or "AUTOSERVICIOS" or "OFICINA" or "OTROS"))
+                rule.Target is not (null or "LICORES" or "ALIMENTOS" or "LIMPIEZA" or "OFICINA" or "OTROS"))
                 return Results.BadRequest(new{message="Revisa la categoría de origen, el destino y el motivo."});
             await using var c=await Open(connectionString);
             using var cmd=new SqlCommand("""
@@ -54,6 +55,7 @@ public static class CommercialPortfolioEndpoints
                 return Results.BadRequest(new {message="Selecciona un periodo de hasta un año."});
             var all=h.User.IsInRole("Admin") || h.User.IsInRole("Approver") && h.User.FindFirst("approval_area")?.Value is "Commercial" or "Alfredo";
             var own=$"USER:{Actor(h)}";
+            if(string.Equals(column,"UNCLASSIFIED",StringComparison.OrdinalIgnoreCase)&&!h.User.IsInRole("Admin"))return Results.Forbid();
             if(!all && !h.User.IsInRole("Seller"))return Results.Forbid();
             if(!all && column is not null && column!=own)return Results.Forbid();
             await using var c=await Open(connectionString);
@@ -64,7 +66,9 @@ public static class CommercialPortfolioEndpoints
                 {CommercialTrackingLayout.MovementProjection}
                 where (@column='' or display.ColumnKey=@column)
                   and (@food=1 or display.ColumnKey<>'BRAND:ALIMENTOS') and (@cleaning=1 or display.ColumnKey<>'BRAND:LIMPIEZA')
-                  and (@category='' or Category=@category)
+                  and (@category=''
+                    or (@category in ('RETAIL','AUTOSERVICIOS') and display.ColumnKey='BRAND:AUTOSERVICIOS')
+                    or (@category not in ('RETAIL','AUTOSERVICIOS') and Category=@category))
                   and (@origin='' or (@origin='orders' and SourceDataset='PEDIDOS') or (@origin='historic' and SourceDataset<>'PEDIDOS'))
                   and (@search='' or charindex(@search,ClientCode)>0 or charindex(@search,ClientName)>0
                     or charindex(@search,InvoiceNumber)>0 or charindex(@search,ProductCode)>0

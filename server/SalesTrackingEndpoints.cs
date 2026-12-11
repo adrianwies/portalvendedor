@@ -19,13 +19,66 @@ public static class SalesTrackingEndpoints
    return Results.Ok(await BuildCommercialReport(c,null,uid,permissions,year,month,selected,comparison,portfolioDate,original,includeAlimentos,includeLimpieza,period));
   }).RequireAuthorization();
 
-  app.MapPut("/api/reports/sales-tracking/{columnKey}",async(string columnKey,SalesTrackingEntryInput x,HttpContext h)=>
+  app.MapPatch("/api/reports/sales-tracking/entries",async(TrackingBatchInput input,HttpContext h)=>
   {
-   var invalid=Validate(x.Year,x.Month,x.CutoffDate);if(invalid is not null)return invalid;if(new[]{x.Quota,x.Confirmed,x.Opportunity,x.NoOrders}.Any(v=>v<0))return Results.BadRequest(new{message="Los importes no pueden ser negativos."});
-   columnKey=Uri.UnescapeDataString(columnKey).Trim().ToUpperInvariant();var uid=Uid(h);var p=Perms(h);await using var c=new SqlConnection(cs);await c.OpenAsync();var owns=await OwnsColumn(c,uid,columnKey);var manual=p.IsAdmin||owns;if(!manual&&!p.CanManageQuota)return Results.Forbid();
-   await using var tx=(SqlTransaction)await c.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);try{var period=await GetPeriod(c,tx,x.Year,x.Month,Cutoff(x.Year,x.Month,x.CutoffDate),uid);if(period.Status=="Closed"){await tx.RollbackAsync();return Results.Conflict(new{message="El periodo está cerrado."});}if(columnKey=="BRAND:OTROS"&&(await CommercialTrackingLayout.Read(c,tx)).Items.Any(x=>x.InOthers==true))
-       return Results.Conflict(new{message="Otros es una suma de vendedores. Edita el registro individual."});
-   var current=await LoadEntry(c,tx,period.Id,columnKey);var next=new Entry(p.CanManageQuota?x.Quota:current.Quota,manual?x.Confirmed:current.Confirmed,manual?x.Opportunity:current.Opportunity,manual?x.NoOrders:current.NoOrders,DateTime.UtcNow,"");await Upsert(c,tx,period.Id,columnKey,next,uid);await Audit(c,tx,period.Id,columnKey,"Updated",next,Cutoff(x.Year,x.Month,x.CutoffDate),uid);await UpdateCutoff(c,tx,period.Id,Cutoff(x.Year,x.Month,x.CutoffDate),uid);await tx.CommitAsync();return Results.Ok(new{saved=true});}catch(SqlException){await tx.RollbackAsync();return Results.Conflict(new{message="El registro cambió. Actualiza la vista e inténtalo nuevamente."});}
+   if(Validate(input.Year,input.Month,input.CutoffDate) is { } invalid)return invalid;
+   var changes=input.Changes;
+   if(changes is null || changes.Count is <1 or >500 ||
+      changes.Any(change=>change is null||string.IsNullOrEmpty(change.Code)||!IsEditableField(change.Field)||
+          !ValidAmount(change.Value)||!ValidAmount(change.Expected)) ||
+      changes.Select(change=>(change.Code,change.Field)).Distinct().Count()!=changes.Count)
+       return Results.BadRequest(new{message="Revisa los importes y los campos seleccionados."});
+
+   var uid=Uid(h);
+   var permissions=Perms(h);
+   var groups=changes.GroupBy(change=>change.Code).ToArray();
+   await using var c=new SqlConnection(cs);
+   await c.OpenAsync();
+   await using var tx=(SqlTransaction)await c.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+   var columns=await LoadTrackingColumns(c,uid,tx);
+   foreach(var group in groups)
+   {
+       var column=columns.Find(item=>item.Key==group.Key);
+       var brand=group.Key is "BRAND:ALIMENTOS" or "BRAND:LIMPIEZA" or "BRAND:AUTOSERVICIOS" or "BRAND:OFICINA" or "BRAND:OTROS";
+       if((column is null&&!brand)||group.Any(change=>change.Field=="quota"
+         ? !permissions.CanManageQuota : !permissions.IsAdmin&&!(column?.Mine==true&&h.User.IsInRole("Seller"))))
+           return Results.Forbid();
+   }
+   if(groups.Any(group=>group.Key=="BRAND:OTROS")&&(await CommercialTrackingLayout.Read(c,tx)).Items.Any(item=>item.InOthers==true))
+       return Results.Conflict(new{message="Otros reúne importes de vendedores y está en solo lectura."});
+   var date=Cutoff(input.Year,input.Month,input.CutoffDate);
+   var period=await GetPeriod(c,tx,input.Year,input.Month,date,uid);
+   if(period.Status=="Closed")return Results.Conflict(new{message="El periodo está cerrado. Conserva los cambios hasta que se reabra."});
+   var entries=await LoadEntries(c,period.Id,tx);
+   var results=new List<object>(changes.Count);
+   var wrote=false;
+   foreach(var group in groups)
+   {
+       var current=entries.GetValueOrDefault(group.Key)??Entry.Empty;
+       var next=current;
+       foreach(var change in group)
+       {
+           var actual=EntryAmount(current,change.Field);
+           if(actual!=change.Value&&actual!=change.Expected)
+           {
+               results.Add(new{change.Code,change.Field,value=actual,conflict=true});
+               continue;
+           }
+           next=WithAmount(next,change.Field,change.Value);
+           results.Add(new{change.Code,change.Field,value=change.Value,conflict=false});
+       }
+       if(next==current)continue;
+       await SaveChangedAmounts(c,tx,period.Id,group.Key,current,next,uid);
+       await Audit(c,tx,period.Id,group.Key,"Updated",next,date,uid);
+       wrote=true;
+   }
+   if(wrote)
+   {
+       await UpdateCutoff(c,tx,period.Id,date,uid);
+       await tx.CommitAsync();
+   }
+   else await tx.RollbackAsync();
+   return Results.Ok(new{results});
   }).RequireAuthorization();
 
   app.MapGet("/api/reports/sales-tracking/closures",async(int year,int month,HttpContext h)=>
@@ -56,6 +109,9 @@ public static class SalesTrackingEndpoints
    var uid=Uid(h);
    var rows=(!permissions.CanSeeAll?document["personalRows"]??document["rows"]:document["rows"])!.Deserialize<List<TrackingRow>>(ClosureJson)!;
    document.Remove("personalRows");
+   rows.RemoveAll(r=>r.Code=="UNCLASSIFIED");
+   if(!permissions.IsAdmin && document["issues"] is JsonObject storedIssues)
+       storedIssues.Remove("unclassifiedNonzeroCount");
    foreach(var row in rows.ToArray())
    {
        var i=rows.IndexOf(row);
@@ -83,12 +139,7 @@ public static class SalesTrackingEndpoints
   app.MapGet("/api/reports/sales-tracking/{columnKey}/history",async(string columnKey,HttpContext h)=>
   {var uid=Uid(h);var p=Perms(h);columnKey=Uri.UnescapeDataString(columnKey);await using var c=new SqlConnection(cs);await c.OpenAsync();if(!p.CanSeeAll&&!await OwnsColumn(c,uid,columnKey))return Results.Forbid();await using var cmd=new SqlCommand("select top 100 p.Year,p.Month,a.CutoffDate,a.Action,a.Quota,a.Confirmed,a.Opportunity,a.NoOrders,u.UserName,a.CreatedAt from SalesTrackingGroupAudit a join SalesTrackingPeriods p on p.Id=a.PeriodId join Users u on u.Id=a.ActorUserId where a.ColumnKey=@key order by a.CreatedAt desc",c);cmd.Parameters.AddWithValue("@key",columnKey);await using var r=await cmd.ExecuteReaderAsync();var list=new List<object>();while(await r.ReadAsync())list.Add(new{year=r.GetInt16(0),month=r.GetByte(1),cutoffDate=r.GetDateTime(2),action=r.GetString(3),quota=r.IsDBNull(4)?null:(decimal?)r.GetDecimal(4),confirmed=r.IsDBNull(5)?null:(decimal?)r.GetDecimal(5),opportunity=r.IsDBNull(6)?null:(decimal?)r.GetDecimal(6),noOrders=r.IsDBNull(7)?null:(decimal?)r.GetDecimal(7),actor=r.GetString(8),createdAt=DateTime.SpecifyKind(r.GetDateTime(9),DateTimeKind.Utc)});return Results.Ok(list);}).RequireAuthorization();
 
-  app.MapGet("/api/reports/sales-tracking/groups",async(HttpContext h)=>{await using var c=new SqlConnection(cs);await c.OpenAsync();var sql="""
-select g.Id,g.Name,g.GroupType,isnull(string_agg(gc.SellerCode,'|'),'') Codes from SalesTrackingGroups g left join SalesTrackingGroupCodes gc on gc.GroupId=g.Id where g.Active=1 group by g.Id,g.Name,g.GroupType order by case when g.GroupType='Retail' then 1 else 0 end,g.Name;
-with historical as(select SellerCode,max(SellerDescription) SellerDescription,max(GlobalSeller) GlobalSeller from HistoricalSalesLines group by SellerCode), codes as(select s.Code,s.Name,h.GlobalSeller,convert(bit,case when h.SellerCode is null then 0 else 1 end) Historical from Sellers s left join historical h on h.SellerCode=s.Code where s.Active=1 union all select h.SellerCode,h.SellerDescription,h.GlobalSeller,convert(bit,1) from historical h where not exists(select 1 from Sellers s where s.Code=h.SellerCode)) select x.Code,x.Name,gc.GroupId,x.Historical,isnull(x.GlobalSeller,''),isnull(string_agg(concat(u.UserName,' (',u.Role,')'),'|'),'') Users from codes x left join SalesTrackingGroupCodes gc on gc.SellerCode=x.Code left join UserSellerCodes usc on usc.SellerCode=x.Code left join Users u on u.Id=usc.UserId and u.Active=1 group by x.Code,x.Name,gc.GroupId,x.Historical,x.GlobalSeller order by case when gc.GroupId is null and x.Historical=1 then 0 else 1 end,x.Name,x.Code
-""";await using var cmd=new SqlCommand(sql,c);await using var r=await cmd.ExecuteReaderAsync();var groups=new List<object>();while(await r.ReadAsync())groups.Add(new{id=r.GetInt32(0),name=r.GetString(1),groupType=r.GetString(2),codes=r.GetString(3).Split('|',StringSplitOptions.RemoveEmptyEntries)});await r.NextResultAsync();var sellers=new List<object>();while(await r.ReadAsync())sellers.Add(new{code=r.GetString(0),name=r.GetString(1),groupId=r.IsDBNull(2)?(int?)null:r.GetInt32(2),historical=r.GetBoolean(3),globalSeller=r.GetString(4),users=r.GetString(5).Split('|',StringSplitOptions.RemoveEmptyEntries)});return Results.Ok(new{groups,sellers});}).RequireAuthorization(new AuthorizeAttribute{Roles="Admin"});
-
-  app.MapPut("/api/reports/sales-tracking/groups",async(TrackingGroupsInput x,HttpContext h)=>{var uid=Uid(h);var codes=x.Groups.SelectMany(g=>g.Codes??[]).Select(v=>v.Trim()).Where(v=>v!="").ToList();if(codes.Count!=codes.Distinct(StringComparer.OrdinalIgnoreCase).Count())return Results.BadRequest(new{message="Un código solo puede pertenecer a un vendedor o a Retail."});if(x.Groups.Count(g=>g.GroupType=="Retail")>1)return Results.BadRequest(new{message="Solo puede existir un grupo Retail."});await using var c=new SqlConnection(cs);await c.OpenAsync();await using var tx=(SqlTransaction)await c.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);try{await using(var clear=new SqlCommand("delete SalesTrackingGroupCodes;update SalesTrackingGroups set Active=0,UpdatedAt=sysutcdatetime()",c,tx)){await clear.ExecuteNonQueryAsync();}foreach(var g in x.Groups.Where(g=>!string.IsNullOrWhiteSpace(g.Name))){var type=g.GroupType=="Retail"?"Retail":"Seller";int id;if(g.Id.HasValue){await using var update=new SqlCommand("update SalesTrackingGroups set Name=@name,GroupType=@type,Active=1,UpdatedAt=sysutcdatetime() where Id=@id",c,tx);update.Parameters.AddWithValue("@name",g.Name.Trim());update.Parameters.AddWithValue("@type",type);update.Parameters.AddWithValue("@id",g.Id.Value);await update.ExecuteNonQueryAsync();id=g.Id.Value;}else{await using var insert=new SqlCommand("insert SalesTrackingGroups(Name,GroupType) output inserted.Id values(@name,@type)",c,tx);insert.Parameters.AddWithValue("@name",g.Name.Trim());insert.Parameters.AddWithValue("@type",type);id=(int)(await insert.ExecuteScalarAsync())!;}foreach(var code in g.Codes??[]){await using var link=new SqlCommand("if not exists(select 1 from Sellers where Code=@code) throw 50001,'Código inválido',1;insert SalesTrackingGroupCodes(GroupId,SellerCode,UpdatedByUserId) values(@group,@code,@uid)",c,tx);link.Parameters.AddWithValue("@group",id);link.Parameters.AddWithValue("@code",code.Trim());link.Parameters.AddWithValue("@uid",uid);await link.ExecuteNonQueryAsync();}}await tx.CommitAsync();return Results.Ok(new{saved=true});}catch(Exception e){await tx.RollbackAsync();return Results.BadRequest(new{message=e.Message.Contains("Código inválido")?"Uno de los códigos ya no existe.":"No se pudo guardar la agrupación. Revisa nombres duplicados y códigos asignados."});}}).RequireAuthorization(new AuthorizeAttribute{Roles="Admin"});
+  SalesCodeConfiguration.Map(app,cs);
  }
 
  static async Task SaveCommercialClosure(SqlConnection c,SqlTransaction tx,int periodId,int year,int month,DateTime cutoff,int comparison,DateOnly portfolioDate,int uid,TrackingPermissions permissions)
@@ -114,9 +165,10 @@ with historical as(select SellerCode,max(SellerDescription) SellerDescription,ma
    var columns=await LoadTrackingColumns(c,uid,tx);
    var values=period is null?new():await LoadEntries(c,period.Value.Id,tx);
    var sales=await LoadGroupedSales(c,year,month,selected,comparison,portfolioDate??CommercialPortfolioEndpoints.Today(),original,layout,permissions.CanSeeAll?-1:uid,tx);
+   var unclassifiedCount=sales.GetValueOrDefault("UNCLASSIFIED")?.NonzeroMovementCount??0;
    if(permissions.CanSeeAll)
    {
-       foreach(var (key,name) in new[]{("ALIMENTOS","Alimentos"),("LIMPIEZA","Limpieza"),("AUTOSERVICIOS","Autoservicios"),("OFICINA","Oficina"),("OTROS","Otros")})
+       foreach(var (key,name) in new[]{("ALIMENTOS","Alimentos"),("LIMPIEZA","Limpieza"),("AUTOSERVICIOS","Retail"),("OFICINA","Oficina"),("OTROS","Otros")})
            columns.Add(new($"BRAND:{key}",name,"Clasificación comercial",true,false,false));
        foreach(var code in sales.Keys.Concat(values.Keys.Where(key=>key.StartsWith("USER:")))
            .Concat(order.Where(x=>x.Value.InOthers==false).Select(x=>x.Key)).Distinct().Except(columns.Select(x=>x.Key),StringComparer.OrdinalIgnoreCase))
@@ -153,8 +205,9 @@ with historical as(select SellerCode,max(SellerDescription) SellerDescription,ma
    var rows=columns.Select(x=>Row(x,values.GetValueOrDefault(x.Key),sales.GetValueOrDefault(x.Key))).ToList();
    var food=includeAlimentos??true;var cleaning=includeLimpieza??true;
    var totals=Totals(rows.Where(r=>(food||r.Code!="BRAND:ALIMENTOS")&&(cleaning||r.Code!="BRAND:LIMPIEZA")).ToList());
-   var unresolved=rows.Where(r=>r.Code is "UNASSIGNED" or "UNCLASSIFIED").ToList();
-   var issues=new{unassignedCodes=unresolved.Count(r=>r.ActualToDate!=0),unassignedAmount=unresolved.Sum(r=>r.ActualToDate),codes=string.Join(", ",unresolved.Select(r=>r.Name))};
+   rows.RemoveAll(r=>r.Code=="UNCLASSIFIED");
+   var unresolved=rows.Where(r=>r.Code=="UNASSIGNED").ToList();
+   var issues=new{unassignedCodes=unresolved.Count(r=>r.ActualToDate!=0),unassignedAmount=unresolved.Sum(r=>r.ActualToDate),codes=string.Join(", ",unresolved.Select(r=>r.Name)),unclassifiedNonzeroCount=permissions.IsAdmin?unclassifiedCount:0};
    return new{period=new{year,month,cutoffDate=selected.ToString("yyyy-MM-dd"),status=period?.Status??"Open",exists=period is not null},permissions,rows,totals,layoutVersion=layout.Version,personalRows,source="Ventas entregadas actuales e histórico neto AmountPEN, clasificadas por línea",issues,filters=new{includeAlimentos=food,includeLimpieza=cleaning}};
  }
 
@@ -208,30 +261,63 @@ with lines as (
 )
 select ColumnKey,sum(case when SaleDate between @s and @c then Amount else 0 end),
        sum(case when SaleDate between @ps and @pc then Amount else 0 end),
-       sum(case when SaleDate between @ps and @pe then Amount else 0 end)
+       sum(case when SaleDate between @ps and @pe then Amount else 0 end),count_big(case when Amount<>0 then 1 end)
 from lines where SaleDate between @s and @c or SaleDate between @ps and @pe group by ColumnKey
 """;
   await using var cmd=new SqlCommand(sql,c,tx);cmd.Parameters.AddWithValue("@s",start.Date);cmd.Parameters.AddWithValue("@c",cut);cmd.Parameters.AddWithValue("@ps",priorStart.Date);cmd.Parameters.AddWithValue("@pc",priorCutoff);cmd.Parameters.AddWithValue("@pe",priorEnd);
   cmd.Parameters.AddWithValue("@portfolioDate",portfolioDate.ToDateTime(TimeOnly.MinValue));
   cmd.Parameters.AddWithValue("@original",original);
   CommercialTrackingLayout.Bind(cmd,layout,layoutOwn);
-  await using var r=await cmd.ExecuteReaderAsync();var result=new Dictionary<string,Sales>(StringComparer.OrdinalIgnoreCase);while(await r.ReadAsync())result[r.GetString(0)]=new(r.GetDecimal(1),r.GetDecimal(2),r.GetDecimal(3));return result;
+  await using var r=await cmd.ExecuteReaderAsync();var result=new Dictionary<string,Sales>(StringComparer.OrdinalIgnoreCase);while(await r.ReadAsync())result[r.GetString(0)]=new(r.GetDecimal(1),r.GetDecimal(2),r.GetDecimal(3),r.GetInt64(4));return result;
+ }
+ static bool IsEditableField(string field)=>field is "quota" or "confirmed" or "opportunity" or "noOrders";
+ static bool ValidAmount(decimal value)=>value>=0&&value<=9999999999999999.99m&&decimal.Round(value,2)==value;
+ static decimal EntryAmount(Entry entry,string field)=>field switch
+ {
+     "quota"=>entry.Quota,"confirmed"=>entry.Confirmed,"opportunity"=>entry.Opportunity,_=>entry.NoOrders
+ };
+ static Entry WithAmount(Entry entry,string field,decimal amount)=>field switch
+ {
+     "quota"=>entry with{Quota=amount},"confirmed"=>entry with{Confirmed=amount},
+     "opportunity"=>entry with{Opportunity=amount},_=>entry with{NoOrders=amount}
+ };
+ static async Task SaveChangedAmounts(SqlConnection c,SqlTransaction tx,int period,string key,Entry current,Entry next,int actor)
+ {
+   using var cmd=new SqlCommand("",c,tx);
+   var assignments=new List<string>();
+   foreach(var (column,field) in new[]{("Quota","quota"),("Confirmed","confirmed"),("Opportunity","opportunity"),("NoOrders","noOrders")})
+   {
+       var amount=EntryAmount(next,field);
+       cmd.Parameters.AddWithValue($"@{field}",amount);
+       if(EntryAmount(current,field)!=amount)assignments.Add($"{column}=@{field}");
+   }
+   // Only a new canonical row needs the full effective snapshot, including inherited legacy values.
+   cmd.CommandText=$"""
+       update dbo.SalesTrackingGroupEntries
+       set {string.Join(",",assignments)},UpdatedAt=sysutcdatetime(),UpdatedByUserId=@actor
+       where PeriodId=@period and ColumnKey=@key;
+       if @@ROWCOUNT=0
+           insert dbo.SalesTrackingGroupEntries(PeriodId,ColumnKey,Quota,Confirmed,Opportunity,NoOrders,UpdatedByUserId)
+           values(@period,@key,@quota,@confirmed,@opportunity,@noOrders,@actor);
+       """;
+   cmd.Parameters.AddWithValue("@period",period);
+   cmd.Parameters.AddWithValue("@actor",actor);
+   cmd.Parameters.AddWithValue("@key",key);
+   await cmd.ExecuteNonQueryAsync();
  }
  static async Task<(int Id,DateTime Cutoff,string Status)?> FindPeriod(SqlConnection c,int y,int m){await using var q=new SqlCommand("select Id,CutoffDate,Status from SalesTrackingPeriods where Year=@y and Month=@m",c);q.Parameters.AddWithValue("@y",y);q.Parameters.AddWithValue("@m",m);await using var r=await q.ExecuteReaderAsync();return await r.ReadAsync()?(r.GetInt32(0),r.GetDateTime(1),r.GetString(2)):null;}
  static async Task<(int Id,string Status)> GetPeriod(SqlConnection c,SqlTransaction tx,int y,int m,DateTime d,int u){await using var q=new SqlCommand("if not exists(select 1 from SalesTrackingPeriods with(updlock,holdlock) where Year=@y and Month=@m) insert SalesTrackingPeriods(Year,Month,CutoffDate,CreatedByUserId,UpdatedByUserId) values(@y,@m,@d,@u,@u);select Id,Status from SalesTrackingPeriods with(updlock,holdlock) where Year=@y and Month=@m",c,tx);q.Parameters.AddWithValue("@y",y);q.Parameters.AddWithValue("@m",m);q.Parameters.AddWithValue("@d",d);q.Parameters.AddWithValue("@u",u);await using var r=await q.ExecuteReaderAsync();await r.ReadAsync();return(r.GetInt32(0),r.GetString(1));}
- static async Task<Entry> LoadEntry(SqlConnection c,SqlTransaction tx,int p,string k){await using var q=new SqlCommand("select e.Quota,e.Confirmed,e.Opportunity,e.NoOrders,e.UpdatedAt,u.UserName from SalesTrackingGroupEntries e join Users u on u.Id=e.UpdatedByUserId where e.PeriodId=@p and e.ColumnKey=@k",c,tx);q.Parameters.AddWithValue("@p",p);q.Parameters.AddWithValue("@k",k);await using var r=await q.ExecuteReaderAsync();return await r.ReadAsync()?new(r.GetDecimal(0),r.GetDecimal(1),r.GetDecimal(2),r.GetDecimal(3),r.GetDateTime(4),r.GetString(5)):Entry.Empty;}
- static async Task Upsert(SqlConnection c,SqlTransaction tx,int p,string k,Entry e,int u){await using var q=new SqlCommand("if exists(select 1 from SalesTrackingGroupEntries with(updlock,holdlock) where PeriodId=@p and ColumnKey=@k) update SalesTrackingGroupEntries set Quota=@q,Confirmed=@c,Opportunity=@o,NoOrders=@n,UpdatedByUserId=@u,UpdatedAt=sysutcdatetime() where PeriodId=@p and ColumnKey=@k else insert SalesTrackingGroupEntries(PeriodId,ColumnKey,Quota,Confirmed,Opportunity,NoOrders,UpdatedByUserId) values(@p,@k,@q,@c,@o,@n,@u)",c,tx);q.Parameters.AddWithValue("@p",p);q.Parameters.AddWithValue("@k",k);q.Parameters.AddWithValue("@q",e.Quota);q.Parameters.AddWithValue("@c",e.Confirmed);q.Parameters.AddWithValue("@o",e.Opportunity);q.Parameters.AddWithValue("@n",e.NoOrders);q.Parameters.AddWithValue("@u",u);await q.ExecuteNonQueryAsync();}
  static async Task Audit(SqlConnection c,SqlTransaction tx,int p,string? k,string action,Entry? e,DateTime d,int u){await using var q=new SqlCommand("insert SalesTrackingGroupAudit(PeriodId,ColumnKey,Action,Quota,Confirmed,Opportunity,NoOrders,CutoffDate,ActorUserId) values(@p,@k,@a,@q,@c,@o,@n,@d,@u)",c,tx);q.Parameters.AddWithValue("@p",p);q.Parameters.AddWithValue("@k",(object?)k??DBNull.Value);q.Parameters.AddWithValue("@a",action);q.Parameters.AddWithValue("@q",(object?)e?.Quota??DBNull.Value);q.Parameters.AddWithValue("@c",(object?)e?.Confirmed??DBNull.Value);q.Parameters.AddWithValue("@o",(object?)e?.Opportunity??DBNull.Value);q.Parameters.AddWithValue("@n",(object?)e?.NoOrders??DBNull.Value);q.Parameters.AddWithValue("@d",d);q.Parameters.AddWithValue("@u",u);await q.ExecuteNonQueryAsync();}
  static async Task UpdateCutoff(SqlConnection c,SqlTransaction tx,int p,DateTime d,int u){await using var q=new SqlCommand("update SalesTrackingPeriods set CutoffDate=@d,UpdatedByUserId=@u,UpdatedAt=sysutcdatetime() where Id=@p",c,tx);q.Parameters.AddWithValue("@d",d);q.Parameters.AddWithValue("@u",u);q.Parameters.AddWithValue("@p",p);await q.ExecuteNonQueryAsync();}
  static async Task<bool> OwnsColumn(SqlConnection c,int uid,string key){if(key.StartsWith("USER:",StringComparison.OrdinalIgnoreCase))return int.TryParse(key[5..],out var user)&&user==uid;if(!key.StartsWith("GROUP:",StringComparison.OrdinalIgnoreCase)||!int.TryParse(key[6..],out var group))return false;await using var q=new SqlCommand("select count(*) from SalesTrackingGroupCodes gc join UserSellerCodes us on us.SellerCode=gc.SellerCode join SalesTrackingGroups g on g.Id=gc.GroupId and g.Active=1 where gc.GroupId=@g and us.UserId=@u and upper(ltrim(rtrim(g.Name))) not in('RETAIL','OFICINA')",c);q.Parameters.AddWithValue("@g",group);q.Parameters.AddWithValue("@u",uid);return (int)(await q.ExecuteScalarAsync())!>0;}
  static IResult? Validate(int y,int m,DateTime? d)=>y<2000||y>2200||m<1||m>12?Results.BadRequest(new{message="Periodo inválido."}):d.HasValue&&(d.Value.Year!=y||d.Value.Month!=m)?Results.BadRequest(new{message="La fecha de corte debe pertenecer al periodo."}):null;
  static DateTime Cutoff(int y,int m,DateTime? d){if(d.HasValue)return d.Value.Date;var now=DateTime.UtcNow.AddHours(-5).Date;return now.Year==y&&now.Month==m?now:new(y,m,DateTime.DaysInMonth(y,m));}
  static int Uid(HttpContext h)=>int.Parse(h.User.FindFirst("uid")!.Value);static TrackingPermissions Perms(HttpContext h){bool a=h.User.IsInRole("Admin"),c=h.User.IsInRole("Approver")&&((h.User.FindFirst("approval_area")?.Value??"") is "Commercial" or "Alfredo");return new(a||c,a,a||c,a||c,a);}
- record Column(string Key,string Name,string Subtitle,bool System,bool Issue,bool Mine);record Entry(decimal Quota,decimal Confirmed,decimal Opportunity,decimal NoOrders,DateTime? UpdatedAt,string UpdatedBy){public static Entry Empty=>new(0,0,0,0,null,"");}record Sales(decimal Current,decimal PriorCutoff,decimal PriorMonth);
+ record Column(string Key,string Name,string Subtitle,bool System,bool Issue,bool Mine);record Entry(decimal Quota,decimal Confirmed,decimal Opportunity,decimal NoOrders,DateTime? UpdatedAt,string UpdatedBy){public static Entry Empty=>new(0,0,0,0,null,"");}record Sales(decimal Current,decimal PriorCutoff,decimal PriorMonth,long NonzeroMovementCount=0);
 }
 
-public record SalesTrackingEntryInput(int Year,int Month,DateTime? CutoffDate,decimal Quota,decimal Confirmed,decimal Opportunity,decimal NoOrders);
+public record TrackingCellChange(string Code,string Field,decimal Expected,decimal Value);
+public record TrackingBatchInput(int Year,int Month,DateTime? CutoffDate,List<TrackingCellChange> Changes);
 public record SalesTrackingPeriodInput(int Year,int Month,DateTime? CutoffDate,string Status,int? ComparisonYear=null,DateOnly? PortfolioDate=null);
 public record TrackingPermissions(bool CanSeeAll,bool IsAdmin,bool CanManageQuota,bool CanClose,bool CanReopen);
 public record TrackingRow(string Code,string Name,string Division,decimal Quota,decimal Confirmed,decimal Opportunity,decimal NoOrders,decimal Projected,decimal? ProjectedVsQuota,decimal ActualToDate,decimal? ReachVsQuota,decimal PriorYearToDate,decimal? PriorYearDifference,decimal PriorYearMonth,decimal? QuotaVsPriorYear,decimal? ProjectedVsPriorYear,DateTime? UpdatedAt,string UpdatedBy,bool System=false,bool Issue=false,bool Mine=false);
-public record TrackingGroupInput(int? Id,string Name,string GroupType,List<string>? Codes);public record TrackingGroupsInput(List<TrackingGroupInput> Groups);

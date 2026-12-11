@@ -5,7 +5,7 @@ import "./commercial-portfolio.css";
 type Seller={id:number;name:string;codes:string;active:boolean;inOthers:boolean|null;position:number|null};
 type Revision={version:number;actor:string;at:string;items:{userId:number;inOthers:boolean|null;position:number}[]};
 const endpoint="/api/commercial-tracking-layout/";
-const fixed=["Alimentos","Limpieza","Autoservicios (Retail)","Oficina","Otros","TOTAL"];
+const fixed=["Alimentos","Limpieza","Retail","Oficina","Otros","TOTAL"];
 
 export function CommercialTrackingLayout(){
   const [sellers,setSellers]=useState<Seller[]>([]);
