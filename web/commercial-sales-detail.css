@@ -82,9 +82,10 @@ html[data-theme=dark] .sd-dialog :is(.sd-date-error,.sd-note) { color:#ffb0b7; }
   white-space:nowrap; text-overflow:ellipsis; overflow:hidden;
 }
 .sd-dialog:not(.sd-lines) .sd-table-view th:nth-child(1) { width:139px; }
-.sd-dialog:not(.sd-lines) .sd-table-view th:nth-child(2) { width:120px; }
+.sd-dialog:not(.sd-lines) .sd-table-view th:nth-child(2) { width:172px; }
 .sd-dialog:not(.sd-lines) .sd-table-view th:nth-child(3) { width:139px; }
-.sd-dialog:not(.sd-lines) .sd-table-view th:nth-child(6) { width:145px; }
+.sd-dialog:not(.sd-lines) .sd-table-view th:last-child { width:145px; }
+.sd-no-seller .sd-table-view table { min-width:690px; }
 .sd-table-view thead th {
   position:sticky; top:0; z-index:1;
   background:var(--theme-surface-raised) !important; color:var(--theme-text-strong) !important;
@@ -94,6 +95,10 @@ html[data-theme=dark] .sd-dialog :is(.sd-date-error,.sd-note) { color:#ffb0b7; }
 }
 .sd-table-view :is(th,td):last-child { text-align:end; white-space:nowrap; font-variant-numeric:tabular-nums; }
 .sd-dialog .sd-table-view a,.sd-dialog .sd-table-view button.sd-link { color:var(--theme-accent); text-decoration:underline; }
+.sd-dialog:not(.sd-lines) .sd-table-view td:nth-child(2) a {
+  font-variant-numeric:tabular-nums;
+  font-weight:650;
+}
 .sd-footer {
   justify-content:space-between; flex:none; flex-wrap:wrap;
   border-top:1px solid var(--theme-border); padding:8px 20px; background:var(--theme-surface-raised);
@@ -101,7 +106,8 @@ html[data-theme=dark] .sd-dialog :is(.sd-date-error,.sd-note) { color:#ffb0b7; }
 .sd-footer nav { flex-wrap:wrap; gap:4px; }
 .sd-footer button { min-width:34px; }
 .sd-dialog.sd-lines { width:min(820px,calc(100% - 24px)); height:min(510px,calc(100dvh - 24px)); }
-.sd-lines .sd-table-view table { min-width:0; }
+.sd-lines .sd-table-view table { min-width:650px; }
+.sd-lines .sd-table-view th:nth-child(2) { width:30%; }
 @media(max-width:760px) {
   .sd-dialog .sd-body { padding:9px; }
   .sd-dialog .cm-header { padding:9px; gap:6px; flex-wrap:wrap; }
@@ -113,4 +119,83 @@ html[data-theme=dark] .sd-dialog :is(.sd-date-error,.sd-note) { color:#ffb0b7; }
   .sd-search { flex-basis:100%; }
   .sd-actions { width:100%; }
   .sd-footer nav button { min-height:30px; min-width:30px; padding:3px; }
+}
+
+/* Sales report layout */
+.sd-dialog:not(.sd-lines) {
+  width:min(1510px,calc(100% - 24px));
+  height:min(830px,calc(100dvh - 24px));
+  --sd-tint:color-mix(in srgb,var(--theme-accent) 8%,var(--theme-surface));
+  --sd-gutter:clamp(12px,2vw,28px);
+}
+.sd-dialog:not(.sd-lines) .cm-header {
+  padding:clamp(12px,1.5vw,21px) var(--sd-gutter);
+  background:var(--theme-surface);
+}
+.sd-dialog:not(.sd-lines) .cm-header h2 {
+  font-size:clamp(1.15rem,2vw,1.65rem); line-height:1.2;
+}
+.sd-dialog:not(.sd-lines) .sd-title-icon { width:26px; height:26px; padding:12px; }
+.sd-dialog .cm-close { width:40px; height:40px; border-radius:10px; }
+.sd-metrics > div { background:var(--sd-tint); padding:8px 14px; min-width:110px; }
+.sd-metrics strong { font-size:clamp(1rem,1.7vw,1.45rem); font-variant-numeric:tabular-nums; }
+.sd-dialog:not(.sd-lines) .sd-body { padding:12px var(--sd-gutter) 16px; gap:10px; }
+.sd-toolbar { align-items:end; margin-bottom:4px; }
+.sd-search { min-height:42px; padding-inline:12px; }
+.sd-dates { flex:0 1 16rem; }
+.sd-dialog .sd-toolbar button { min-height:42px; padding-inline:12px; }
+.sd-dialog .sd-toolbar .sd-range-trigger { display:flex; justify-content:space-between; width:100%; text-align:start; }
+.sd-range-editor {
+  position:absolute; z-index:3; top:calc(100% + 6px); left:0;
+  width:max-content; max-width:calc(100vw - 48px); padding:10px;
+  display:grid; gap:7px; border:1px solid var(--theme-border); border-radius:10px;
+  background:var(--theme-surface); box-shadow:0 8px 20px rgb(15 34 54 / 16%);
+}
+.sd-range-editor .sd-calendar { z-index:5; }
+.sd-range-editor .sd-date-fields > div { width:min(9rem,calc((100vw - 82px)/2)); }
+.sd-range-editor .sd-date-error { max-width:18rem; line-height:1.4; }
+.sd-dialog .sd-range-editor button { min-height:28px; padding-inline:5px; }
+.sd-dialog:not(.sd-lines) .sd-table-view table { font-size:.875rem; }
+.sd-dialog:not(.sd-lines) .sd-table-view :is(th,td) { padding:7px clamp(8px,1.2vw,18px); }
+.sd-dialog:not(.sd-lines) .sd-table-view td:nth-child(4),
+.sd-dialog:not(.sd-lines) .sd-table-view td:nth-child(5):not(:last-child) {
+  white-space:normal; overflow-wrap:anywhere;
+}
+.sd-dialog:not(.sd-lines) .sd-table-view thead th { background:var(--sd-tint) !important; }
+.sd-dialog .sd-table-view tbody tr:hover td { background:var(--theme-surface-hover); }
+.sd-dialog .sd-footer { background:var(--theme-surface); padding:10px var(--sd-gutter); }
+.sd-page-size { display:flex; align-items:center; gap:8px; margin-inline-start:auto; }
+.sd-page-size > div { width:86px; }
+.sd-dialog .sd-footer .search-combobox button { border:0; }
+@media (max-width:900px) {
+  .sd-dates { flex:1 1 13rem; }
+  .sd-dialog:not(.sd-lines) .sd-table-view :is(th,td) { padding-inline:8px; }
+}
+@media (max-width:620px) {
+  .cm-dialog.sd-dialog:not(.sd-lines) { width:calc(100% - 12px); height:calc(100dvh - 12px); }
+  .sd-dialog:not(.sd-lines) .sd-title-icon { display:none; }
+  .sd-dialog:not(.sd-lines) .cm-header p { font-size:.78rem; }
+  .sd-toolbar { align-items:stretch; }
+  .sd-dates,.sd-search { flex-basis:100%; }
+  .sd-actions { width:100%; }
+  .sd-actions button { flex:1; }
+  .sd-dialog .sd-footer { gap:6px; padding-block:6px; }
+  .sd-footer nav { width:100%; justify-content:center; }
+  .sd-dialog .sd-page-size { margin-inline-start:0; }
+  .sd-dialog:not(.sd-lines) .sd-table-view th:nth-child(1) { width:96px; }
+  .sd-dialog:not(.sd-lines) .sd-table-view th:nth-child(3) { width:110px; }
+}
+.sd-page-size .search-combobox > label {
+  position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
+}
+@media (max-height:660px) {
+  .sd-range-editor { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); }
+}
+.sd-dialog:not(.sd-lines) .cm-header h2,
+.sd-dialog:not(.sd-lines) .cm-header p { grid-column:2; }
+.sd-dialog:not(.sd-lines):not(.sd-no-seller) .sd-table-view th:nth-child(5) { width:20%; }
+@media (max-width:620px) {
+  .sd-dialog:not(.sd-lines) .cm-header > div:first-child { display:block; }
+  .sd-dialog:not(.sd-lines) .cm-header p { margin-top:4px; }
+  .sd-dialog:not(.sd-lines) .sd-table-view th:nth-child(1) { width:128px; }
 }

@@ -15,6 +15,8 @@ export function SalesDateRange({from,to,start,end,onChange}:{
 }) {
   const id=useId();
   const [draft,setDraft]=useState<[string,string]>([shortSalesDate(start),shortSalesDate(end)]);
+  const trigger=useRef<HTMLButtonElement>(null);
+  const [expanded,setExpanded]=useState(false);
   const [calendar,setCalendar]=useState<0|1>();
   const [month,setMonth]=useState(from.slice(0,7));
   const [problem,setProblem]=useState<{field:number;text:string}>();
@@ -59,9 +61,17 @@ export function SalesDateRange({from,to,start,end,onChange}:{
     if(event.key==="Escape"&&calendar!==undefined){
       event.stopPropagation();event.preventDefault();
       setCalendar(undefined);buttons.current[calendar]?.focus();
+    }else if(event.key==="Escape"&&expanded){
+      event.stopPropagation();event.preventDefault();setExpanded(false);trigger.current?.focus();
     }
   }}>
     <legend>Fecha de venta</legend>
+    <button type="button" className="sd-range-trigger" ref={trigger} aria-label="Fecha de venta"
+      aria-expanded={expanded} aria-controls={expanded?id+"-range":undefined}
+      onClick={()=>{setExpanded(!expanded);setCalendar(undefined);}}>
+      <span>{shortSalesDate(start)} – {shortSalesDate(end)}</span><CalendarDays aria-hidden="true"/>
+    </button>
+    {expanded&&<div className="sd-range-editor" id={id+"-range"} role="group" aria-label="Editar rango de fechas">
     <div className="sd-date-fields">{([0,1] as const).map(field=><div key={field}>
       <label htmlFor={id+"-"+field}>{field===0?"Desde":"Hasta"}</label>
       <input id={id+"-"+field} type="text" inputMode="text" maxLength={10} placeholder="DD/MM/AAAA" value={draft[field]}
@@ -102,6 +112,8 @@ export function SalesDateRange({from,to,start,end,onChange}:{
             if(target)event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`[aria-label="${shortSalesDate(target)}"]:not(:disabled)`)?.focus();
           }}>{index+1}</button>)}
       </div>
+    </div>}
+    <button type="button" onClick={()=>{check(draft,0); if(parseDate(draft[0])===start&&parseDate(draft[1])===end){setExpanded(false);trigger.current?.focus();}}}>Listo</button>
     </div>}
   </fieldset>;
 }

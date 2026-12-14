@@ -335,16 +335,20 @@ function ListSearch({
     </div>
   );
 }
-function ClientForm({
+export function ClientForm({
   role,
   client,
   close,
   saved,
+  defaults,
+  embedded=false,
 }: {
   role: string;
   client?: any;
   close: () => void;
-  saved: () => void;
+  saved: (created?:{id:number;code:string;name:string;ruc:string}) => void;
+  defaults?: {name?:string;ruc?:string;deliveryAddress?:string};
+  embedded?: boolean;
 }) {
   const empty = {
     code: "",
@@ -355,7 +359,9 @@ function ClientForm({
     paymentTerms: "",
     sellerCode: "",
   };
-  const [v, setV] = useState<any>(client ?? empty);
+  const [v, setV] = useState<any>(client ?? {...empty,...defaults});
+  const [saving,setSaving]=useState(false);
+  const [error,setError]=useState("");
   const [sellerName, setSellerName] = useState("");
   const [pickingSeller, setPickingSeller] = useState(false);
   useEffect(() => {
@@ -370,26 +376,22 @@ function ClientForm({
       setSellerName(exact?.name ?? "Código no encontrado");
     });
   }, [v.sellerCode]);
-  return (
-    <Modal
-      title={client ? "Editar cliente" : "Nuevo cliente"}
-      subtitle={
-        client
-          ? "Actualiza sus datos y reasigna el vendedor cuando sea necesario."
-          : "Registra los datos comerciales del cliente."
-      }
-      close={close}
-    >
+  const fields = <>
       <form
         className="entity-form"
         onInvalid={(e) => { e.preventDefault(); showToast("Completa los campos obligatorios del cliente.", "warning"); }}
         onSubmit={async (e) => {
           e.preventDefault();
-          await api(client ? `/entities/clients/${client.id}` : "/entities/clients", {
-            method: client ? "PUT" : "POST",
-            body: JSON.stringify(v),
-          });
-          saved();
+          if(saving)return;
+          setSaving(true);setError("");
+          try{
+            const response=await api(client ? `/entities/clients/${client.id}` : "/entities/clients", {
+              method: client ? "PUT" : "POST",
+              body: JSON.stringify(v),
+            });
+            saved(response?.id?{id:response.id,code:v.code.trim(),name:v.name.trim(),ruc:v.ruc.trim()}:undefined);
+          }catch(ex){setError(ex instanceof Error?ex.message:"No se pudo guardar el cliente.");}
+          finally{setSaving(false);}
         }}
       >
         {[
@@ -428,11 +430,12 @@ function ClientForm({
           </div>
           <small>{sellerName || "Sin vendedor asignado"}</small>
         </label>
+        {error&&<p className="wide" role="alert">{error}</p>}
         <footer>
-          <button type="button" className="outline-action" onClick={close}>
+          <button type="button" className="outline-action" disabled={saving} onClick={close}>
             Cancelar
           </button>
-          <button>{client ? "Guardar cambios" : "Guardar cliente"}</button>
+          <button disabled={saving}>{saving?"Guardando…":client ? "Guardar cambios" : "Guardar cliente"}</button>
         </footer>
       </form>
       {pickingSeller && (
@@ -446,8 +449,10 @@ function ClientForm({
           }}
         />
       )}
-    </Modal>
-  );
+    </>;
+  return embedded?fields:<Modal title={client?"Editar cliente":"Nuevo cliente"}
+    subtitle={client?"Actualiza sus datos y reasigna el vendedor cuando sea necesario.":"Registra los datos comerciales del cliente."}
+    close={close}>{fields}</Modal>;
 }
 function SellerForm({
   seller,

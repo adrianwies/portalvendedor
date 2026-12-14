@@ -4,11 +4,11 @@ import { Check, ChevronDown } from "lucide-react";
 import { matchesSearch } from "./search-text";
 import "./search-combobox.css";
 
-type Option = { id: number; label: string; group?: string; searchText?: string };
+type Option = { id: number; label: string; group?: string; searchText?: string; imageSrc?: string };
 
-export function SearchCombobox({ label, placeholder, empty, options, value, onChange, autoFocus = false, disabled = false }: {
+export function SearchCombobox({ label, placeholder, empty, options, value, onChange, onQueryChange, autoFocus = false, disabled = false, required = false, errorId, serverFiltered=false }: {
   label: string; placeholder: string; empty: string; options: Option[]; value?: number;
-  onChange: (id: number) => void; autoFocus?: boolean; disabled?: boolean;
+  onChange: (id: number) => void; onQueryChange?: (query:string)=>void; autoFocus?: boolean; disabled?: boolean; required?:boolean; errorId?:string; serverFiltered?:boolean;
 }) {
   const id = useId();
   const control = useRef<HTMLDivElement>(null);
@@ -19,8 +19,8 @@ export function SearchCombobox({ label, placeholder, empty, options, value, onCh
   const [active, setActive] = useState<number>();
   const [placement, setPlacement] = useState<CSSProperties>();
   const current = options.find(option => option.id === value);
-  const shown = options.filter(option => matchesSearch(query, option.label, option.group ?? "", option.searchText ?? ""));
-  const activeOption = shown.find(option => option.id === active);
+  const shown = serverFiltered?options:options.filter(option => matchesSearch(query, option.label, option.group ?? "", option.searchText ?? ""));
+  const activeOption = shown.find(option => option.id === active)??(serverFiltered?shown[0]:undefined);
   const popupRoot = control.current?.closest("dialog") ?? document.body;
   const expanded = open && !disabled;
 
@@ -85,9 +85,11 @@ export function SearchCombobox({ label, placeholder, empty, options, value, onCh
   }
 
   return <div className="search-combobox">
-    <label htmlFor={id}>{label}</label>
+    <label htmlFor={id}><span>{label}{required&&<span aria-hidden="true" className="rs-required"> *</span>}</span></label>
     <div ref={control} className="search-combobox-control" data-open={expanded}>
+      {current?.imageSrc&&<img className="search-combobox-brand" src={current.imageSrc} alt=""/>}
       <input id={id} ref={input} role="combobox" autoFocus={autoFocus} disabled={disabled}
+        aria-required={required||undefined} aria-invalid={Boolean(errorId)||undefined} aria-describedby={errorId}
         aria-autocomplete="list" aria-expanded={expanded} aria-controls={expanded ? id+"-list" : undefined}
         aria-activedescendant={expanded && activeOption ? id+"-option-"+activeOption.id : undefined}
         autoComplete="off" placeholder={placeholder} value={expanded ? query : current?.label ?? ""}
@@ -95,6 +97,7 @@ export function SearchCombobox({ label, placeholder, empty, options, value, onCh
         onChange={event => {
           const text = event.target.value;
           setQuery(text);
+          onQueryChange?.(text);
           setOpen(true);
           setActive(options.find(option => matchesSearch(text, option.label, option.group ?? "", option.searchText ?? ""))?.id);
         }}
@@ -124,9 +127,9 @@ export function SearchCombobox({ label, placeholder, empty, options, value, onCh
       <div className="search-combobox-menu" style={placement} ref={list}>
         <div id={id+"-list"} role="listbox" aria-label={label}>
           {shown.map(option => <div key={option.id} id={id+"-option-"+option.id} role="option"
-            data-active={option.id===active} aria-selected={option.id===value}
+            data-active={option.id===activeOption?.id} aria-selected={option.id===value}
             onPointerMove={()=>setActive(option.id)} onPointerDown={event=>event.preventDefault()} onClick={()=>choose(option)}>
-            <span>{option.label}{option.group && <small>{option.group}</small>}</span>
+            <span className={option.imageSrc?"search-combobox-branded":undefined}>{option.imageSrc&&<img className="search-combobox-brand" src={option.imageSrc} alt=""/>}{option.label}{option.group && <small>{option.group}</small>}</span>
             {option.id===value && <Check aria-hidden="true"/>}
           </div>)}
         </div>

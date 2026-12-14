@@ -415,8 +415,9 @@ export function SettingsModule({
                 <button onClick={() => setSection(null)}>Configuración</button>
                 <span>/</span>
                 <b>{settingsSections.find((x) => x.id === section)?.title}</b>
+                {section === "parameters" && <><span aria-hidden="true">›</span><span aria-current="page">Configuración Retail</span></>}
               </nav>
-              <header className="settings-title settings-detail-hero">
+              {section !== "parameters" && <header className="settings-title settings-detail-hero">
                 <div>
                   <span className="settings-kicker">CONFIGURACIÓN</span>
                   <span className={`settings-card-icon ${settingsSections.find((x) => x.id === section)?.tone}`}>
@@ -426,7 +427,7 @@ export function SettingsModule({
                   <small className="settings-detail-description">{settingsSections.find((x) => x.id === section)?.description}</small>
                 </div>
                 {message && <div className="settings-message" role="status">{message}<button onClick={() => setMessage("")} aria-label="Cerrar mensaje">×</button></div>}
-              </header>
+              </header>}
             <div className="settings-content">
               {section === "account" && (
                 <AccountProfile fallbackUser={user} notify={setMessage} />

@@ -21,9 +21,18 @@ public static class RetailOrderImportModule
         group.MapGet("/formats", async (HttpContext h) =>
         {
             await using var c = await Open(connectionString);
-            await using var q = new SqlCommand("select Id,Name,Retailer,DetectionPatternsJson,HeaderAliasesJson,ReadingRulesJson,PriceIncludesTax,Active,UpdatedAt from RetailImportFormats order by Retailer,Name", c);
+            await using var q = new SqlCommand("""
+                select f.Id,f.Name,f.Retailer,f.DetectionPatternsJson,f.HeaderAliasesJson,f.ReadingRulesJson,
+                    f.PriceIncludesTax,f.Active,f.UpdatedAt,codes.SellerCodes
+                from RetailImportFormats f outer apply (
+                    select string_agg(convert(varchar(max),SellerCode),', ') within group(order by SellerCode) SellerCodes
+                    from (select distinct SellerCode from RetailLocationMappings
+                          where @admin=1 and FormatId=f.Id and Active=1 and nullif(SellerCode,'') is not null) commercial
+                ) codes order by f.Retailer,f.Name
+                """, c);
+            Add(q,"@admin",h.User.IsInRole("Admin"));
             await using var r = await q.ExecuteReaderAsync(); var rows = new List<object>();
-            while (await r.ReadAsync()) rows.Add(new { id=r.GetInt32(0),name=r.GetString(1),retailer=r.GetString(2),detectionPatterns=Parse(r.GetString(3)),headerAliases=Parse(r.GetString(4)),readingRules=Parse(r.GetString(5)),priceIncludesTax=r.GetBoolean(6),active=r.GetBoolean(7),updatedAt=r.GetDateTime(8) });
+            while (await r.ReadAsync()) rows.Add(new { id=r.GetInt32(0),name=r.GetString(1),retailer=r.GetString(2),detectionPatterns=Parse(r.GetString(3)),headerAliases=Parse(r.GetString(4)),readingRules=Parse(r.GetString(5)),priceIncludesTax=r.GetBoolean(6),active=r.GetBoolean(7),updatedAt=r.GetDateTime(8),retailCode=r.IsDBNull(9)?null:r.GetString(9) });
             return Results.Ok(rows);
         });
 
@@ -33,22 +42,71 @@ public static class RetailOrderImportModule
             if (string.IsNullOrWhiteSpace(x.Name)||string.IsNullOrWhiteSpace(x.Retailer)||x.HeaderAliases.ValueKind!=JsonValueKind.Object) return Results.BadRequest(new{message="Nombre, supermercado y encabezados son obligatorios."});
             await using var c=await Open(connectionString); await using var q=new SqlCommand(@"insert RetailImportFormats(Name,Retailer,DetectionPatternsJson,HeaderAliasesJson,ReadingRulesJson,PriceIncludesTax,Active,CreatedBy,UpdatedBy) output inserted.Id values(@n,@r,@d,@h,@rr,@tax,@a,@u,@u)",c);
             Add(q,"@n",x.Name.Trim());Add(q,"@r",x.Retailer.Trim().ToUpperInvariant());Add(q,"@d",RawOr(x.DetectionPatterns,"[]"));Add(q,"@h",x.HeaderAliases.GetRawText());Add(q,"@rr",RawOr(x.ReadingRules,"{}"));Add(q,"@tax",x.PriceIncludesTax);Add(q,"@a",x.Active);Add(q,"@u",UserId(h));
-            return Results.Ok(new{id=Convert.ToInt32(await q.ExecuteScalarAsync())});
+            try{return Results.Ok(new{id=Convert.ToInt32(await q.ExecuteScalarAsync())});} catch(SqlException ex) when(ex.Number is 2601 or 2627){return Results.Conflict(new{message="Ya existe un formato con este nombre."});}
         });
 
         group.MapPut("/formats/{id:int}", async (int id,FormatInput x,HttpContext h) =>
         {
             if (!h.User.IsInRole("Admin")) return Results.Forbid();
+            if (string.IsNullOrWhiteSpace(x.Name)||string.IsNullOrWhiteSpace(x.Retailer)||x.HeaderAliases.ValueKind!=JsonValueKind.Object) return Results.BadRequest(new{message="Nombre, supermercado y encabezados son obligatorios."});
             await using var c=await Open(connectionString);await using var q=new SqlCommand(@"update RetailImportFormats set Name=@n,Retailer=@r,DetectionPatternsJson=@d,HeaderAliasesJson=@h,ReadingRulesJson=@rr,PriceIncludesTax=@tax,Active=@a,UpdatedBy=@u,UpdatedAt=sysutcdatetime() where Id=@id",c);
             Add(q,"@id",id);Add(q,"@n",x.Name.Trim());Add(q,"@r",x.Retailer.Trim().ToUpperInvariant());Add(q,"@d",RawOr(x.DetectionPatterns,"[]"));Add(q,"@h",x.HeaderAliases.GetRawText());Add(q,"@rr",RawOr(x.ReadingRules,"{}"));Add(q,"@tax",x.PriceIncludesTax);Add(q,"@a",x.Active);Add(q,"@u",UserId(h));
-            return await q.ExecuteNonQueryAsync()==0?Results.NotFound():Results.NoContent();
+            try{return await q.ExecuteNonQueryAsync()==0?Results.NotFound():Results.NoContent();}
+            catch(SqlException ex) when(ex.Number is 2601 or 2627){return Results.Conflict(new{message="Ya existe un formato con este nombre."});}
         });
 
         group.MapPost("/preview-format", async (HttpRequest request,HttpContext h) =>
         {
             if (!h.User.IsInRole("Admin")) return Results.Forbid();
             var form=await request.ReadFormAsync();var file=form.Files.FirstOrDefault();if(file is null)return Results.BadRequest(new{message="Selecciona un Excel."});
-            var sheets=ReadWorkbook(file);return Results.Ok(new{file=file.FileName,sheets=sheets.Select(s=>new{name=s.Name,rows=s.Rows.Take(12)})});
+            try
+            {
+                var sheets=ReadWorkbook(file);
+                if(form["mode"]=="inspect")
+                    return Results.Ok(new{file=file.FileName,sheets=sheets.Take(8).Select(sheet=>new{
+                        name=sheet.Name,rows=sheet.Rows.Take(200).Select(row=>row.Take(100).Select(cell=>cell.Length>240?cell[..240]:cell))
+                    })});
+                var draft=JsonSerializer.Deserialize<FormatInput>(form["configuration"].ToString(),Json);
+                if(draft is null)return Results.BadRequest(new{message="Completa la configuración antes de probar el archivo."});
+                var format=ReadFormat(0,draft.Name,draft.Retailer,RawOr(draft.DetectionPatterns,"[]"),RawOr(draft.HeaderAliases,"{}"),RawOr(draft.ReadingRules,"{}"),draft.PriceIncludesTax);
+                if(form.TryGetValue("sheet",out var selectedSheet))
+                {
+                    sheets=sheets.Where(sheet=>sheet.Name==selectedSheet.ToString()).ToList();
+                    if(int.TryParse(form["headerRow"],out var row)&&row>0&&format.FixedColumns.Count==0)
+                        sheets=sheets.Select(sheet=>new Sheet(sheet.Name,sheet.Rows.Skip(row-1).ToList())).ToList();
+                }
+                var assessment=AssessFormats(sheets,[format]).Single();
+                var orders=assessment.Missing.Count==0
+                    ? sheets.Where(sheet=>sheet.Rows.Count>0).SelectMany(sheet=>format.FixedColumns.Count>0?ParseFixed(sheet,format):ParseHeaderMapped(sheet,format)).ToList()
+                    : new List<Order>();
+                var lines=orders.SelectMany(order=>order.Lines).ToList();
+                if(int.TryParse(form["formatId"],out var mappingFormatId)&&mappingFormatId>0&&lines.Any(line=>IsPackPending(line.MatchMethod)))
+                {
+                    await using var lookup=await Open(connectionString);
+                    foreach(var line in lines.Where(line=>IsPackPending(line.MatchMethod)))
+                        await MatchLine(lookup,null,format with {Id=mappingFormatId},line);
+                }
+                decimal? Gross(IEnumerable<Line> items)=>items.Any()&&items.All(line=>line.UnitPrice.HasValue&&!IsPackPending(line.MatchMethod))
+                    ?items.Sum(line=>line.Quantity*line.UnitPrice!.Value):null;
+                decimal? Net(decimal? grossAmount)=>grossAmount/(1+format.TaxRate);
+                var gross=Gross(lines);
+                var net=Net(gross);
+                return Results.Ok(new{file=file.FileName,recognized=assessment.Score>0,missing=assessment.Missing,orders=orders.Count,distinctOrders=orders.Select(order=>order.Number).Distinct(StringComparer.OrdinalIgnoreCase).Count(),lines=lines.Count,
+                    retailCodes=lines.Select(line=>line.ExternalCode).Where(code=>code.Length>0).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
+                    destinations=orders.Select(order=>order.DestinationCode.Length>0?order.DestinationCode:order.DestinationName).Where(destination=>destination.Length>0).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
+                    net,tax=gross-net,total=gross,taxRate=format.TaxRate,pendingConversions=lines.Count(line=>IsPackPending(line.MatchMethod)),
+                    interpreted=orders.Take(50).Select(order=>new{number=order.Number,client=order.Client,destination=order.DestinationName.Length>0?order.DestinationName:order.DestinationCode,
+                        products=order.Lines.Count,net=Net(Gross(order.Lines)),
+                        lines=order.Lines.Select(line=>new{code=line.ExternalCode,description=line.Description,quantity=line.SourceQuantity,
+                            uom=line.SourceUom,unitPrice=IsPackPending(line.MatchMethod)?null:Net(line.UnitPrice),
+                            net=IsPackPending(line.MatchMethod)?null:Net(line.Quantity*line.UnitPrice),conversionPending=IsPackPending(line.MatchMethod)})}),
+                    sheets=sheets.Select(s=>new{name=s.Name,rows=s.Rows.Take(5)})});
+            }
+            catch (RetailSampleException ex) { return Results.BadRequest(new{message=ex.Message}); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return Results.BadRequest(new{message="No se pudo leer el archivo con esta configuración. Revisa el Excel y las reglas de lectura."});
+            }
         }).DisableAntiforgery();
 
         group.MapPost("/analyze",async(HttpRequest request,HttpContext h)=>
@@ -72,7 +130,29 @@ public static class RetailOrderImportModule
 
         group.MapGet("/mappings/products",async(int? formatId,string? search,HttpContext h)=>
         {
-            if(!h.User.IsInRole("Admin"))return Results.Forbid();await using var c=await Open(connectionString);await using var q=new SqlCommand(@"select top 500 m.Id,m.FormatId,f.Name,f.Retailer,m.ExternalCode,m.Ean,m.Presentation,m.ProductCode,p.Description,m.Active,m.UpdatedAt from RetailProductMappings m join RetailImportFormats f on f.Id=m.FormatId join Products p on p.Code=m.ProductCode where (@f is null or m.FormatId=@f) and (@s='' or m.ExternalCode like @like or m.Ean like @like or m.ProductCode like @like or p.Description like @like) order by m.Active desc,m.UpdatedAt desc",c);Add(q,"@f",(object?)formatId??DBNull.Value);Add(q,"@s",search?.Trim()??"");Add(q,"@like",$"%{search?.Trim()??""}%");await using var r=await q.ExecuteReaderAsync();var rows=new List<object>();while(await r.ReadAsync())rows.Add(new{id=r.GetInt32(0),formatId=r.GetInt32(1),format=r.GetString(2),retailer=r.GetString(3),externalCode=r.GetString(4),ean=r.GetString(5),presentation=r.GetString(6),productCode=r.GetString(7),product=r.GetString(8),active=r.GetBoolean(9),updatedAt=r.GetDateTime(10)});return Results.Ok(rows);
+            if(!h.User.IsInRole("Admin"))return Results.Forbid();await using var c=await Open(connectionString);await using var q=new SqlCommand(@"select m.Id,m.FormatId,f.Name,f.Retailer,m.ExternalCode,m.Ean,m.Presentation,m.ProductCode,p.Description,m.Active,m.UpdatedAt from RetailProductMappings m join RetailImportFormats f on f.Id=m.FormatId join Products p on p.Code=m.ProductCode where (@f is null or m.FormatId=@f) and (@s='' or m.ExternalCode like @like or m.Ean like @like or m.ProductCode like @like or p.Description like @like) order by m.Active desc,m.UpdatedAt desc",c);Add(q,"@f",(object?)formatId??DBNull.Value);Add(q,"@s",search?.Trim()??"");Add(q,"@like",$"%{search?.Trim()??""}%");await using var r=await q.ExecuteReaderAsync();var rows=new List<object>();while(await r.ReadAsync())rows.Add(new{id=r.GetInt32(0),formatId=r.GetInt32(1),format=r.GetString(2),retailer=r.GetString(3),externalCode=r.GetString(4),ean=r.GetString(5),presentation=r.GetString(6),productCode=r.GetString(7),product=r.GetString(8),active=r.GetBoolean(9),updatedAt=r.GetDateTime(10)});return Results.Ok(rows);
+        });
+        group.MapGet("/mappings/products/pending",async(int? formatId,HttpContext h)=>
+        {
+            if(!h.User.IsInRole("Admin"))return Results.Forbid();
+            await using var connection=await Open(connectionString);
+            await using var command=new SqlCommand("""
+                select min(l.Id),o.FormatId,l.ExternalCode,l.Ean,l.Presentation,max(l.Description)
+                from RetailImportLines l join RetailImportOrders o on o.Id=l.ImportOrderId
+                where (@format is null or o.FormatId=@format) and l.MatchStatus in ('Pending','Ambiguous')
+                and (l.ExternalCode<>'' or l.Ean<>'')
+                and not exists(select 1 from RetailProductMappings m where m.FormatId=o.FormatId and m.Active=1
+                    and ((m.ExternalCode<>'' and m.ExternalCode=l.ExternalCode)
+                         or (m.Ean<>'' and m.Ean=l.Ean and (m.Presentation=l.Presentation or m.Presentation=''))))
+                group by o.FormatId,l.ExternalCode,l.Ean,l.Presentation
+                order by o.FormatId,l.ExternalCode,l.Ean,l.Presentation
+                """,connection);
+            Add(command,"@format",(object?)formatId??DBNull.Value);
+            await using var reader=await command.ExecuteReaderAsync();
+            var rows=new List<object>();
+            while(await reader.ReadAsync())rows.Add(new{id=reader.GetInt64(0),formatId=reader.GetInt32(1),
+                externalCode=reader.GetString(2),ean=reader.GetString(3),presentation=reader.GetString(4),product=reader.GetString(5),pending=true,active=false});
+            return Results.Ok(rows);
         });
         group.MapPost("/mappings/products",async(ProductMappingEditInput x,HttpContext h)=>
         {if(!h.User.IsInRole("Admin"))return Results.Forbid();await using var c=await Open(connectionString);await UpsertProductMapping(c,x.FormatId,x.ExternalCode,x.Ean,x.Presentation,x.ProductCode,UserId(h));return Results.NoContent();});
@@ -83,8 +163,10 @@ public static class RetailOrderImportModule
 
         group.MapGet("/mappings/locations",async(int? formatId,HttpContext h)=>
         {
-            if(!h.User.IsInRole("Admin"))return Results.Forbid();await using var c=await Open(connectionString);await using var q=new SqlCommand(@"select top 500 m.Id,m.FormatId,f.Name,m.ExternalClient,m.ExternalDestinationCode,m.ExternalDestinationName,m.ClientId,c.Code,c.Name,m.DeliveryAddress,isnull(m.SellerCode,''),m.Active,m.UpdatedAt from RetailLocationMappings m join RetailImportFormats f on f.Id=m.FormatId join Clients c on c.Id=m.ClientId where (@f is null or m.FormatId=@f) order by m.UpdatedAt desc",c);Add(q,"@f",(object?)formatId??DBNull.Value);await using var r=await q.ExecuteReaderAsync();var rows=new List<object>();while(await r.ReadAsync())rows.Add(new{id=r.GetInt32(0),formatId=r.GetInt32(1),format=r.GetString(2),externalClient=r.GetString(3),destinationCode=r.GetString(4),destination=r.GetString(5),clientId=r.GetInt32(6),clientCode=r.GetString(7),client=r.GetString(8),deliveryAddress=r.GetString(9),sellerCode=r.GetString(10),active=r.GetBoolean(11),updatedAt=r.GetDateTime(12)});return Results.Ok(rows);
+            if(!h.User.IsInRole("Admin"))return Results.Forbid();await using var c=await Open(connectionString);await using var q=new SqlCommand(@"select m.Id,m.FormatId,f.Name,m.ExternalClient,m.ExternalDestinationCode,m.ExternalDestinationName,m.ClientId,c.Code,c.Name,m.DeliveryAddress,isnull(m.SellerCode,''),m.Active,m.UpdatedAt from RetailLocationMappings m join RetailImportFormats f on f.Id=m.FormatId join Clients c on c.Id=m.ClientId where (@f is null or m.FormatId=@f) order by m.UpdatedAt desc",c);Add(q,"@f",(object?)formatId??DBNull.Value);await using var r=await q.ExecuteReaderAsync();var rows=new List<object>();while(await r.ReadAsync())rows.Add(new{id=r.GetInt32(0),formatId=r.GetInt32(1),format=r.GetString(2),externalClient=r.GetString(3),destinationCode=r.GetString(4),destination=r.GetString(5),clientId=r.GetInt32(6),clientCode=r.GetString(7),client=r.GetString(8),deliveryAddress=r.GetString(9),sellerCode=r.GetString(10),active=r.GetBoolean(11),updatedAt=r.GetDateTime(12)});return Results.Ok(rows);
         });
+        group.MapPost("/mappings/locations", (LocationEditInput input,HttpContext h)=>SaveLocation(connectionString,null,input,h));
+        group.MapPut("/mappings/locations/{id:int}", (int id,LocationEditInput input,HttpContext h)=>SaveLocation(connectionString,id,input,h));
         group.MapDelete("/mappings/locations/{id:int}",async(int id,HttpContext h)=>
         {if(!h.User.IsInRole("Admin"))return Results.Forbid();await using var c=await Open(connectionString);await using var q=new SqlCommand("update RetailLocationMappings set Active=0,UpdatedAt=sysutcdatetime() where Id=@id",c);Add(q,"@id",id);return await q.ExecuteNonQueryAsync()==0?Results.NotFound():Results.NoContent();});
 
@@ -112,7 +194,7 @@ public static class RetailOrderImportModule
 
         group.MapGet("/imports/{id:long}",async(long id,HttpContext h)=>
         {
-            await using var c=await Open(connectionString);await using var q=new SqlCommand(@"select o.Id,o.Retailer,o.ExternalOrderNumber,o.ExternalClient,o.ExternalDestinationCode,o.ExternalDestinationName,o.DeliveryAddress,o.IssueDate,o.Status,o.PreviousOrderId,o.DraftId,count(l.Id),sum(case when l.MatchStatus='Matched' then 1 else 0 end),sum(case when l.MatchStatus<>'Matched' then 1 else 0 end),convert(bit,case when exists(select 1 from RetailLocationMappings m where m.FormatId=o.FormatId and m.ExternalClient=o.ExternalClient and m.ExternalDestinationCode=o.ExternalDestinationCode and m.ExternalDestinationName=o.ExternalDestinationName and m.Active=1) then 1 else 0 end) from RetailImportOrders o join RetailImports i on i.Id=o.ImportId left join RetailImportLines l on l.ImportOrderId=o.Id where o.ImportId=@id and (@admin=1 or i.UploadedBy=@u) group by o.Id,o.FormatId,o.Retailer,o.ExternalOrderNumber,o.ExternalClient,o.ExternalDestinationCode,o.ExternalDestinationName,o.DeliveryAddress,o.IssueDate,o.Status,o.PreviousOrderId,o.DraftId order by o.ExternalOrderNumber,o.ExternalDestinationName",c);Add(q,"@id",id);Add(q,"@admin",h.User.IsInRole("Admin"));Add(q,"@u",UserId(h));
+            await using var c=await Open(connectionString);await using var q=new SqlCommand($@"select o.Id,o.Retailer,o.ExternalOrderNumber,o.ExternalClient,o.ExternalDestinationCode,o.ExternalDestinationName,o.DeliveryAddress,o.IssueDate,o.Status,o.PreviousOrderId,o.DraftId,count(l.Id),sum(case when l.MatchStatus='Matched' then 1 else 0 end),sum(case when l.MatchStatus<>'Matched' then 1 else 0 end),convert(bit,case when m.Active=1 and exists(select 1 from Clients c where c.Id=m.ClientId and {AllowedCodeSql("c","m.SellerCode")}) then 1 else 0 end) from RetailImportOrders o join RetailImports i on i.Id=o.ImportId left join RetailImportLines l on l.ImportOrderId=o.Id {LocationLookupSql("o","m")} where o.ImportId=@id and (@admin=1 or i.UploadedBy=@u) group by o.Id,o.FormatId,o.Retailer,o.ExternalOrderNumber,o.ExternalClient,o.ExternalDestinationCode,o.ExternalDestinationName,o.DeliveryAddress,o.IssueDate,o.Status,o.PreviousOrderId,o.DraftId,m.Active,m.ClientId,m.SellerCode order by o.ExternalOrderNumber,o.ExternalDestinationName",c);Add(q,"@id",id);Add(q,"@admin",h.User.IsInRole("Admin"));Add(q,"@u",UserId(h));
             await using var r=await q.ExecuteReaderAsync();var rows=new List<object>();while(await r.ReadAsync())rows.Add(new{id=r.GetInt64(0),retailer=r.GetString(1),orderNumber=r.GetString(2),client=r.GetString(3),destinationCode=r.GetString(4),destination=r.GetString(5),deliveryAddress=r.GetString(6),issueDate=r.IsDBNull(7)?(DateTime?)null:r.GetDateTime(7),status=r.GetString(8),previousOrderId=r.IsDBNull(9)?(long?)null:r.GetInt64(9),draftId=r.IsDBNull(10)?(long?)null:r.GetInt64(10),lines=r.GetInt32(11),matched=r.GetInt32(12),pending=r.GetInt32(13),locationMapped=r.GetBoolean(14)});return Results.Ok(rows);
         });
 
@@ -130,7 +212,7 @@ public static class RetailOrderImportModule
 
         group.MapPut("/lines/{id:long}/allocations",async(long id,LineAllocationsInput x,HttpContext h)=>
         {
-            if(!(h.User.IsInRole("Admin")||h.User.IsInRole("Seller")))return Results.Forbid();if(x.Items.Count==0)return Results.BadRequest(new{message="Selecciona al menos un producto equivalente."});await using var c=await Open(connectionString);await using var tx=await c.BeginTransactionAsync(IsolationLevel.Serializable);try{int format;string externalCode,ean,presentation;decimal requested;long orderId;await using(var line=new SqlCommand(@"select o.FormatId,l.ExternalCode,l.Ean,l.Presentation,l.Quantity,o.Id from RetailImportLines l join RetailImportOrders o on o.Id=l.ImportOrderId join RetailImports i on i.Id=o.ImportId where l.Id=@id and (@admin=1 or i.UploadedBy=@u)",c,(SqlTransaction)tx)){Add(line,"@id",id);Add(line,"@admin",h.User.IsInRole("Admin"));Add(line,"@u",UserId(h));await using var r=await line.ExecuteReaderAsync();if(!await r.ReadAsync())return Results.NotFound();format=r.GetInt32(0);externalCode=r.GetString(1);ean=r.GetString(2);presentation=r.GetString(3);requested=r.GetDecimal(4);orderId=r.GetInt64(5);}var normalized=x.Items.GroupBy(i=>i.ProductCode.Trim(),StringComparer.OrdinalIgnoreCase).Select(g=>g.Last()).ToList();decimal assigned=0;var prepared=new List<(LineAllocationInput Item,decimal Units,decimal Stock)>();foreach(var item in normalized){await using var product=new SqlCommand(@"select p.Pack,p.StockUnits from Products p where p.Code=@product and exists(select 1 from RetailProductMappings m where m.Active=1 and m.ProductCode=p.Code and m.FormatId=@f and ((m.ExternalCode<>'' and m.ExternalCode=@e) or (m.Ean<>'' and m.Ean=@ean and (m.Presentation=@pr or m.Presentation=''))))",c,(SqlTransaction)tx);Add(product,"@product",item.ProductCode.Trim());Add(product,"@f",format);Add(product,"@e",externalCode);Add(product,"@ean",ean);Add(product,"@pr",presentation);await using var r=await product.ExecuteReaderAsync();if(!await r.ReadAsync())throw new InvalidOperationException($"{item.ProductCode} no es una equivalencia activa para esta línea.");var pack=r.GetInt32(0);var stock=r.GetDecimal(1);var units=item.Boxes*pack+item.Units;if(item.Boxes<0||item.Units<0||item.Boxes!=decimal.Truncate(item.Boxes)||item.Units!=decimal.Truncate(item.Units)||item.Units>=pack)throw new InvalidOperationException($"Expresa {item.ProductCode} en cajas y unidades restantes menores que su pack ({pack}).");if(units>stock)throw new InvalidOperationException($"La cantidad de {item.ProductCode} supera su stock disponible.");assigned+=units;prepared.Add((item,units,stock));}if(assigned>requested)throw new InvalidOperationException("La suma asignada supera la cantidad solicitada.");await using(var clear=new SqlCommand("delete RetailImportLineAllocations where ImportLineId=@id",c,(SqlTransaction)tx)){Add(clear,"@id",id);await clear.ExecuteNonQueryAsync();}foreach(var p in prepared){await using var save=new SqlCommand("insert RetailImportLineAllocations(ImportLineId,ProductCode,QuantityUnits,StockSnapshotUnits,CreatedBy) values(@id,@product,@quantity,@stock,@user)",c,(SqlTransaction)tx);Add(save,"@id",id);Add(save,"@product",p.Item.ProductCode.Trim());Add(save,"@quantity",p.Units);Add(save,"@stock",p.Stock);Add(save,"@user",UserId(h));await save.ExecuteNonQueryAsync();}await using(var update=new SqlCommand("update RetailImportLines set ProductCode=case when @count=1 then @product else null end,MatchMethod='Distribution',MatchStatus='Matched',Observations=case when @assigned<Quantity then concat('Asignado ',@assigned,' de ',Quantity,' unidades; el faltante se validará al emitir.') else 'Distribución completa.' end where Id=@id;update RetailImportOrders set Status=case when Status='Changed' then 'Changed' when not exists(select 1 from RetailImportLines pending where pending.ImportOrderId=@order and pending.MatchStatus<>'Matched') then 'Ready' else 'Blocked' end where Id=@order",c,(SqlTransaction)tx)){Add(update,"@count",prepared.Count);Add(update,"@product",prepared.Count==1?prepared[0].Item.ProductCode.Trim():(object)DBNull.Value);Add(update,"@assigned",assigned);Add(update,"@id",id);Add(update,"@order",orderId);await update.ExecuteNonQueryAsync();}await tx.CommitAsync();return Results.Ok(new{requestedQuantity=requested,assignedQuantity=assigned,pendingQuantity=Math.Max(0,requested-assigned)});}catch(Exception ex){await tx.RollbackAsync();return Results.BadRequest(new{message=Clean(ex.Message)});}
+            if(!(h.User.IsInRole("Admin")||h.User.IsInRole("Seller")))return Results.Forbid();if(x.Items.Count==0)return Results.BadRequest(new{message="Selecciona al menos un producto equivalente."});await using var c=await Open(connectionString);await using var tx=await c.BeginTransactionAsync(IsolationLevel.Serializable);try{int format;string externalCode,ean,presentation;decimal requested;long orderId;await using(var line=new SqlCommand(@"select o.FormatId,l.ExternalCode,l.Ean,l.Presentation,l.Quantity,o.Id,l.MatchMethod from RetailImportLines l join RetailImportOrders o on o.Id=l.ImportOrderId join RetailImports i on i.Id=o.ImportId where l.Id=@id and (@admin=1 or i.UploadedBy=@u)",c,(SqlTransaction)tx)){Add(line,"@id",id);Add(line,"@admin",h.User.IsInRole("Admin"));Add(line,"@u",UserId(h));await using var r=await line.ExecuteReaderAsync();if(!await r.ReadAsync())return Results.NotFound();format=r.GetInt32(0);externalCode=r.GetString(1);ean=r.GetString(2);presentation=r.GetString(3);requested=r.GetDecimal(4);orderId=r.GetInt64(5);if(!r.IsDBNull(6)&&IsPackPending(r.GetString(6)))throw new RetailSampleException("Confirma primero el producto LC para resolver la conversión.");}var normalized=x.Items.GroupBy(i=>i.ProductCode.Trim(),StringComparer.OrdinalIgnoreCase).Select(g=>g.Last()).ToList();decimal assigned=0;var prepared=new List<(LineAllocationInput Item,decimal Units,decimal Stock)>();foreach(var item in normalized){await using var product=new SqlCommand(@"select p.Pack,p.StockUnits from Products p where p.Code=@product and exists(select 1 from RetailProductMappings m where m.Active=1 and m.ProductCode=p.Code and m.FormatId=@f and ((m.ExternalCode<>'' and m.ExternalCode=@e) or (m.Ean<>'' and m.Ean=@ean and (m.Presentation=@pr or m.Presentation=''))))",c,(SqlTransaction)tx);Add(product,"@product",item.ProductCode.Trim());Add(product,"@f",format);Add(product,"@e",externalCode);Add(product,"@ean",ean);Add(product,"@pr",presentation);await using var r=await product.ExecuteReaderAsync();if(!await r.ReadAsync())throw new InvalidOperationException($"{item.ProductCode} no es una equivalencia activa para esta línea.");var pack=r.GetInt32(0);var stock=r.GetDecimal(1);var units=item.Boxes*pack+item.Units;if(item.Boxes<0||item.Units<0||item.Boxes!=decimal.Truncate(item.Boxes)||item.Units!=decimal.Truncate(item.Units)||item.Units>=pack)throw new InvalidOperationException($"Expresa {item.ProductCode} en cajas y unidades restantes menores que su pack ({pack}).");if(units>stock)throw new InvalidOperationException($"La cantidad de {item.ProductCode} supera su stock disponible.");assigned+=units;prepared.Add((item,units,stock));}if(assigned>requested)throw new InvalidOperationException("La suma asignada supera la cantidad solicitada.");await using(var clear=new SqlCommand("delete RetailImportLineAllocations where ImportLineId=@id",c,(SqlTransaction)tx)){Add(clear,"@id",id);await clear.ExecuteNonQueryAsync();}foreach(var p in prepared){await using var save=new SqlCommand("insert RetailImportLineAllocations(ImportLineId,ProductCode,QuantityUnits,StockSnapshotUnits,CreatedBy) values(@id,@product,@quantity,@stock,@user)",c,(SqlTransaction)tx);Add(save,"@id",id);Add(save,"@product",p.Item.ProductCode.Trim());Add(save,"@quantity",p.Units);Add(save,"@stock",p.Stock);Add(save,"@user",UserId(h));await save.ExecuteNonQueryAsync();}await using(var update=new SqlCommand("update RetailImportLines set ProductCode=case when @count=1 then @product else null end,MatchMethod='Distribution',MatchStatus='Matched',Observations=case when @assigned<Quantity then concat('Asignado ',@assigned,' de ',Quantity,' unidades; el faltante se validará al emitir.') else 'Distribución completa.' end where Id=@id;update RetailImportOrders set Status=case when Status='Changed' then 'Changed' when not exists(select 1 from RetailImportLines pending where pending.ImportOrderId=@order and pending.MatchStatus<>'Matched') then 'Ready' else 'Blocked' end where Id=@order",c,(SqlTransaction)tx)){Add(update,"@count",prepared.Count);Add(update,"@product",prepared.Count==1?prepared[0].Item.ProductCode.Trim():(object)DBNull.Value);Add(update,"@assigned",assigned);Add(update,"@id",id);Add(update,"@order",orderId);await update.ExecuteNonQueryAsync();}await tx.CommitAsync();return Results.Ok(new{requestedQuantity=requested,assignedQuantity=assigned,pendingQuantity=Math.Max(0,requested-assigned)});}catch(Exception ex){await tx.RollbackAsync();return Results.BadRequest(new{message=Clean(ex.Message)});}
         });
 
         group.MapGet("/product-suggestions",async(long lineId,HttpContext h)=>
@@ -145,17 +227,115 @@ public static class RetailOrderImportModule
             if (!(h.User.IsInRole("Admin")||h.User.IsInRole("Seller"))) return Results.Forbid();
             await using var c=await Open(connectionString);await using var tx=await c.BeginTransactionAsync(IsolationLevel.Serializable);try
             {
-                int format,pack;long orderId;string ext,ean,pres;decimal requested,stock;await using(var q=new SqlCommand(@"select o.FormatId,o.Id,l.ExternalCode,l.Ean,l.Presentation,l.Quantity,p.Pack,p.StockUnits from RetailImportLines l join RetailImportOrders o on o.Id=l.ImportOrderId join RetailImports i on i.Id=o.ImportId join Products p on p.Code=@p where l.Id=@id and (@admin=1 or i.UploadedBy=@u)",c,(SqlTransaction)tx)){Add(q,"@id",id);Add(q,"@p",x.ProductCode.Trim());Add(q,"@admin",h.User.IsInRole("Admin"));Add(q,"@u",UserId(h));await using var r=await q.ExecuteReaderAsync();if(!await r.ReadAsync())return Results.NotFound();format=r.GetInt32(0);orderId=r.GetInt64(1);ext=r.GetString(2);ean=r.GetString(3);pres=r.GetString(4);requested=r.GetDecimal(5);pack=r.GetInt32(6);stock=r.GetDecimal(7);}
+                int format,pack;long orderId;string ext,ean,pres;string? conversion;decimal? price;decimal requested,stock;await using(var q=new SqlCommand(@"select o.FormatId,o.Id,l.ExternalCode,l.Ean,l.Presentation,l.Quantity,p.Pack,p.StockUnits,l.MatchMethod,l.UnitPrice from RetailImportLines l join RetailImportOrders o on o.Id=l.ImportOrderId join RetailImports i on i.Id=o.ImportId join Products p on p.Code=@p where l.Id=@id and (@admin=1 or i.UploadedBy=@u)",c,(SqlTransaction)tx)){Add(q,"@id",id);Add(q,"@p",x.ProductCode.Trim());Add(q,"@admin",h.User.IsInRole("Admin"));Add(q,"@u",UserId(h));await using var r=await q.ExecuteReaderAsync();if(!await r.ReadAsync())return Results.NotFound();format=r.GetInt32(0);orderId=r.GetInt64(1);ext=r.GetString(2);ean=r.GetString(3);pres=r.GetString(4);requested=r.GetDecimal(5);pack=r.GetInt32(6);stock=r.GetDecimal(7);conversion=r.IsDBNull(8)?null:r.GetString(8);price=r.IsDBNull(9)?null:r.GetDecimal(9);}
+                if(IsPackPending(conversion)){if(pack<=0)throw new RetailSampleException("El producto LC requiere unidades por caja válidas.");requested=PackQuantity(requested,pack,conversion);price=PackPrice(price,pack,conversion);}
                 await UpsertProductMapping(c,format,ext,ean,pres,x.ProductCode.Trim(),UserId(h),(SqlTransaction)tx);
-                var assigned=Math.Min(requested,stock);await using(var save=new SqlCommand(@"merge RetailImportLineAllocations t using(select @line ImportLineId,@product ProductCode)s on t.ImportLineId=s.ImportLineId and t.ProductCode=s.ProductCode when matched then update set QuantityUnits=@quantity,StockSnapshotUnits=@stock,UpdatedAt=sysutcdatetime() when not matched then insert(ImportLineId,ProductCode,QuantityUnits,StockSnapshotUnits,CreatedBy) values(@line,@product,@quantity,@stock,@user);update RetailImportLines set ProductCode=@product,MatchMethod='Manual',MatchStatus='Matched',Observations=case when @quantity<Quantity then concat('Asignado ',@quantity,' de ',Quantity,' unidades; faltante sujeto a demanda no atendida.') else 'Equivalencia confirmada.' end where Id=@line;update RetailImportOrders set Status=case when Status='Changed' then 'Changed' when not exists(select 1 from RetailImportLines pending where pending.ImportOrderId=@order and pending.MatchStatus<>'Matched') then 'Ready' else 'Blocked' end where Id=@order",c,(SqlTransaction)tx)){Add(save,"@line",id);Add(save,"@product",x.ProductCode.Trim());Add(save,"@quantity",assigned);Add(save,"@stock",stock);Add(save,"@user",UserId(h));Add(save,"@order",orderId);await save.ExecuteNonQueryAsync();}
+                var assigned=Math.Min(requested,stock);await using(var save=new SqlCommand(@"merge RetailImportLineAllocations t using(select @line ImportLineId,@product ProductCode)s on t.ImportLineId=s.ImportLineId and t.ProductCode=s.ProductCode when matched then update set QuantityUnits=@quantity,StockSnapshotUnits=@stock,UpdatedAt=sysutcdatetime() when not matched then insert(ImportLineId,ProductCode,QuantityUnits,StockSnapshotUnits,CreatedBy) values(@line,@product,@quantity,@stock,@user);update RetailImportLines set Quantity=@requested,UnitPrice=@price,Pack=case when @converted=1 then @pack else Pack end,ProductCode=@product,MatchMethod='Manual',MatchStatus='Matched',Observations=case when @quantity<Quantity then concat('Asignado ',@quantity,' de ',Quantity,' unidades; faltante sujeto a demanda no atendida.') else 'Equivalencia confirmada.' end where Id=@line;update RetailImportOrders set Status=case when Status='Changed' then 'Changed' when not exists(select 1 from RetailImportLines pending where pending.ImportOrderId=@order and pending.MatchStatus<>'Matched') then 'Ready' else 'Blocked' end where Id=@order",c,(SqlTransaction)tx)){Add(save,"@line",id);Add(save,"@product",x.ProductCode.Trim());Add(save,"@quantity",assigned);Add(save,"@requested",requested);Add(save,"@price",(object?)price??DBNull.Value);Add(save,"@converted",IsPackPending(conversion));Add(save,"@pack",pack);Add(save,"@stock",stock);Add(save,"@user",UserId(h));Add(save,"@order",orderId);await save.ExecuteNonQueryAsync();}
                 await tx.CommitAsync();return Results.Ok(new{requestedQuantity=requested,assignedQuantity=assigned,pendingQuantity=Math.Max(0,requested-assigned),pack});
             }catch(Exception ex){await tx.RollbackAsync();return Results.BadRequest(new{message=Clean(ex.Message)});}
         });
 
-        group.MapPut("/orders/{id:long}/location",async(long id,LocationMappingInput x,HttpContext h)=>
+        group.MapGet("/location-clients", async(string? q,HttpContext context)=>
         {
-            if (!h.User.IsInRole("Admin")) return Results.Forbid();await using var c=await Open(connectionString);
-            await using var q=new SqlCommand(@"declare @f int,@ec nvarchar(160),@dc nvarchar(100),@dn nvarchar(200);select @f=FormatId,@ec=ExternalClient,@dc=ExternalDestinationCode,@dn=ExternalDestinationName from RetailImportOrders where Id=@id;if @f is null throw 51000,'Orden detectada no encontrada.',1;if not exists(select 1 from Clients where Id=@client) throw 51000,'Cliente no encontrado.',1;if not exists(select 1 from Sellers where Code=@seller) throw 51000,'Código comercial no encontrado.',1;merge RetailLocationMappings t using(select @f FormatId,@ec ExternalClient,@dc ExternalDestinationCode,@dn ExternalDestinationName)s on t.FormatId=s.FormatId and t.ExternalClient=s.ExternalClient and t.ExternalDestinationCode=s.ExternalDestinationCode and t.ExternalDestinationName=s.ExternalDestinationName when matched then update set ClientId=@client,DeliveryAddress=@address,SellerCode=@seller,Active=1,UpdatedBy=@u,UpdatedAt=sysutcdatetime() when not matched then insert(FormatId,ExternalClient,ExternalDestinationCode,ExternalDestinationName,ClientId,DeliveryAddress,SellerCode,UpdatedBy) values(@f,@ec,@dc,@dn,@client,@address,@seller,@u);",c);Add(q,"@id",id);Add(q,"@client",x.ClientId);Add(q,"@address",x.DeliveryAddress.Trim());Add(q,"@seller",x.SellerCode.Trim());Add(q,"@u",UserId(h));await q.ExecuteNonQueryAsync();return Results.NoContent();
+            if(!context.User.IsInRole("Admin"))return Results.Forbid();
+            var search=q?.Trim()??"";
+            if(search.Length<2)return Results.Ok(Array.Empty<object>());
+            await using var connection=await Open(connectionString);
+            await using var command=new SqlCommand("""
+                select top 30 c.Id,c.Code,c.Name,c.Ruc from Clients c
+                where charindex(@q,c.Code collate Latin1_General_100_CI_AI)>0
+                   or charindex(@q,c.Name collate Latin1_General_100_CI_AI)>0
+                   or charindex(@q,c.Ruc)>0
+                   or exists(select 1 from RetailLocationMappings m where m.ClientId=c.Id and m.Active=1
+                       and charindex(@q,m.ExternalClient collate Latin1_General_100_CI_AI)>0)
+                order by c.Name,c.Id
+                """,connection);
+            Add(command,"@q",search);
+            await using var reader=await command.ExecuteReaderAsync();
+            var rows=new List<object>();
+            while(await reader.ReadAsync())rows.Add(new{id=reader.GetInt32(0),code=reader.GetString(1),name=reader.GetString(2),ruc=reader.GetString(3)});
+            return Results.Ok(rows);
+        });
+
+        group.MapGet("/location-clients/{id:int}/codes", async(int id,string? q,HttpContext context)=>
+        {
+            if(!context.User.IsInRole("Admin"))return Results.Forbid();
+            await using var connection=await Open(connectionString);
+            await using var command=new SqlCommand($"""
+                select top 40 s.Code,s.Name,
+                    convert(bit,case when {AssignedCodeSql("c","s.Code")} then 1 else 0 end)
+                from Clients c cross join Sellers s
+                where c.Id=@id and {AllowedCodeSql("c","s.Code")}
+                  and (@q='' or charindex(@q,s.Code collate Latin1_General_100_CI_AI)>0 or charindex(@q,s.Name collate Latin1_General_100_CI_AI)>0)
+                order by s.Code
+                """,connection);
+            Add(command,"@id",id);Add(command,"@q",q?.Trim()??"");
+            await using var reader=await command.ExecuteReaderAsync();
+            var rows=new List<object>();
+            while(await reader.ReadAsync())rows.Add(new{code=reader.GetString(0),name=reader.GetString(1),assigned=reader.GetBoolean(2)});
+            return Results.Ok(rows);
+        });
+
+        group.MapPut("/orders/{id:long}/location",async(long id,LocationMappingInput input,HttpContext context)=>
+        {
+            if(!context.User.IsInRole("Admin"))return Results.Forbid();
+            var address=input.DeliveryAddress.Trim();
+            var code=input.SellerCode.Trim();
+            if(address.Length is 0 or >250)return Results.BadRequest(new{message="Completa el destino de entrega (hasta 250 caracteres)."});
+            if(code.Length is 0 or >30)return Results.BadRequest(new{message="Selecciona un código comercial."});
+            await using var connection=await Open(connectionString);
+            await using var transaction=(SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.Serializable);
+            try
+            {
+                string key;
+                await using(var origin=new SqlCommand("""
+                    select concat(upper(o.Retailer),'|',case when o.ExternalDestinationCode<>'' then upper(o.ExternalDestinationCode)
+                        else concat(upper(o.ExternalClient),'|',upper(o.ExternalDestinationName)) end)
+                    from RetailImportOrders o where o.Id=@id
+                    """,connection,transaction))
+                {
+                    Add(origin,"@id",id);
+                    if(await origin.ExecuteScalarAsync() is not string identity)return Results.NotFound();
+                    key=identity;
+                }
+                await AcquireOrderLock(connection,transaction,"retail-location:"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))));
+                await using var command=new SqlCommand($"""
+                    if not exists(select 1 from Clients c where c.Id=@client and {AllowedCodeSql("c","@seller")})
+                        throw 51000,'El cliente o el código comercial cambió. Vuelve a seleccionar un código válido.',1;
+                    declare @mapping int;
+                    select @mapping=m.Id from RetailImportOrders o {LocationLookupSql("o","m")} where o.Id=@id;
+                    if @mapping is null
+                        insert RetailLocationMappings(FormatId,ExternalClient,ExternalDestinationCode,ExternalDestinationName,ClientId,DeliveryAddress,SellerCode,Active,UpdatedBy)
+                        select FormatId,ExternalClient,ExternalDestinationCode,ExternalDestinationName,@client,@address,@seller,1,@user from RetailImportOrders where Id=@id;
+                    else
+                        update RetailLocationMappings set ClientId=@client,DeliveryAddress=@address,SellerCode=@seller,Active=1,
+                          UpdatedAt=sysutcdatetime(),UpdatedBy=@user where Id=@mapping;
+                    if @mapping is not null
+                        update duplicate set Active=0,UpdatedAt=sysutcdatetime(),UpdatedBy=@user
+                        from RetailLocationMappings duplicate
+                        join RetailImportFormats format on format.Id=duplicate.FormatId
+                        join RetailImportOrders currentOrder on currentOrder.Id=@id and currentOrder.Retailer=format.Retailer
+                        where duplicate.Id<>@mapping and duplicate.Active=1 and (
+                            (currentOrder.ExternalDestinationCode<>'' and currentOrder.ExternalDestinationCode=duplicate.ExternalDestinationCode)
+                            or (currentOrder.ExternalDestinationCode='' and duplicate.ExternalDestinationCode='' and
+                                currentOrder.ExternalClient=duplicate.ExternalClient and currentOrder.ExternalDestinationName=duplicate.ExternalDestinationName));
+                    select other.Id from RetailImportOrders o join RetailImportOrders other
+                      on other.Retailer=o.Retailer and (
+                        (o.ExternalDestinationCode<>'' and o.ExternalDestinationCode=other.ExternalDestinationCode) or
+                        (o.ExternalDestinationCode='' and other.ExternalDestinationCode='' and other.ExternalClient=o.ExternalClient and other.ExternalDestinationName=o.ExternalDestinationName)
+                      ) where o.Id=@id;
+                    """,connection,transaction);
+                Add(command,"@id",id);Add(command,"@client",input.ClientId);Add(command,"@address",address);
+                Add(command,"@seller",code);Add(command,"@user",UserId(context));
+                var affected=new List<long>();
+                await using(var reader=await command.ExecuteReaderAsync())while(await reader.ReadAsync())affected.Add(reader.GetInt64(0));
+                await transaction.CommitAsync();
+                return Results.Ok(new{affected});
+            }
+            catch(SqlException ex) when(ex.Number is 51000 or 2601 or 2627)
+            {
+                return Results.Conflict(new{message=ex.Number==51000?Clean(ex.Message):"La asociación cambió. Vuelve a intentar guardarla."});
+            }
         });
 
         group.MapPost("/drafts",async(CreateDraftsInput x,HttpContext h)=>
@@ -168,7 +348,7 @@ public static class RetailOrderImportModule
                     int format;string number,client,destination,status;await using(var state=new SqlCommand("select FormatId,ExternalOrderNumber,ExternalClient,ExternalDestinationCode,Status from RetailImportOrders with(updlock,holdlock) where Id=@id",c,(SqlTransaction)tx)){Add(state,"@id",id);await using var r=await state.ExecuteReaderAsync();if(!await r.ReadAsync())throw new InvalidOperationException("Orden detectada no encontrada.");format=r.GetInt32(0);number=r.GetString(1);client=r.GetString(2);destination=r.GetString(3);status=r.GetString(4);}await AcquireOrderLock(c,(SqlTransaction)tx,BusinessKey(format,number,client,destination));
                     long? openDraft=null;int? activeOrder=null;await using(var prior=new SqlCommand(@"select top 1 d.Id,d.ConvertedOrderId,isnull(actual.Status,'') from RetailImportOrders source join RetailOrderDrafts d on d.ImportOrderId=source.Id left join Orders actual on actual.Id=d.ConvertedOrderId where source.FormatId=@f and source.ExternalOrderNumber=@o and source.ExternalClient=@c and source.ExternalDestinationCode=@d and d.Status in('Open','Converted') order by case when d.Status='Converted' and isnull(actual.Status,'')<>'Annulled' then 0 when d.Status='Open' then 1 else 2 end,d.Id desc",c,(SqlTransaction)tx)){Add(prior,"@f",format);Add(prior,"@o",number);Add(prior,"@c",client);Add(prior,"@d",destination);await using var r=await prior.ExecuteReaderAsync();if(await r.ReadAsync()){var orderStatus=r.GetString(2);if(!r.IsDBNull(1)&&orderStatus!="Annulled")activeOrder=r.GetInt32(1);else if(r.IsDBNull(1))openDraft=r.GetInt64(0);}}
                     if(activeOrder.HasValue)throw new InvalidOperationException($"La OC ya fue emitida como pedido {activeOrder.Value}.");if(openDraft.HasValue){await tx.CommitAsync();existing.Add(new{orderId=id,draftId=openDraft.Value});continue;}if(status!="Ready"&&status!="Changed")throw new InvalidOperationException("La OC todavía requiere revisión antes de generar el borrador.");
-                    await using var q=new SqlCommand(@"declare @client int,@seller varchar(30),@address nvarchar(300);select top 1 @client=m.ClientId,@seller=m.SellerCode,@address=case when m.DeliveryAddress='' then o.DeliveryAddress else m.DeliveryAddress end from RetailImportOrders o join RetailLocationMappings m on m.FormatId=o.FormatId and m.ExternalClient=o.ExternalClient and m.ExternalDestinationCode=o.ExternalDestinationCode and m.ExternalDestinationName=o.ExternalDestinationName and m.Active=1 where o.Id=@id;if @client is null throw 51000,'Falta asociar cliente, local y código comercial.',1;if exists(select 1 from RetailImportLines where ImportOrderId=@id and (MatchStatus<>'Matched' or not exists(select 1 from RetailImportLineAllocations a where a.ImportLineId=RetailImportLines.Id))) throw 51000,'Existen productos pendientes de asociación o distribución.',1;insert RetailOrderDrafts(ImportOrderId,ClientId,SellerCode,DeliveryAddress,CreatedBy) output inserted.Id values(@id,@client,@seller,@address,@u);",c,(SqlTransaction)tx);Add(q,"@id",id);Add(q,"@u",UserId(h));var draft=Convert.ToInt64(await q.ExecuteScalarAsync());await using var u=new SqlCommand("update RetailImportOrders set Status='DraftCreated',DraftId=@d where Id=@id",c,(SqlTransaction)tx);Add(u,"@d",draft);Add(u,"@id",id);await u.ExecuteNonQueryAsync();await tx.CommitAsync();made.Add(new{orderId=id,draftId=draft});
+                    await using var q=new SqlCommand($@"declare @client int,@seller varchar(30),@address nvarchar(300);select top 1 @client=m.ClientId,@seller=m.SellerCode,@address=case when m.DeliveryAddress='' then coalesce(nullif(o.ExternalDestinationName,''),nullif(o.DeliveryAddress,''),o.ExternalDestinationCode) else m.DeliveryAddress end from RetailImportOrders o {LocationLookupSql("o","m")} join Clients c on c.Id=m.ClientId where o.Id=@id and m.Active=1 and {AllowedCodeSql("c","m.SellerCode")};if @client is null throw 51000,'Falta asociar cliente, local y código comercial.',1;if exists(select 1 from RetailImportLines where ImportOrderId=@id and (MatchStatus<>'Matched' or not exists(select 1 from RetailImportLineAllocations a where a.ImportLineId=RetailImportLines.Id))) throw 51000,'Existen productos pendientes de asociación o distribución.',1;insert RetailOrderDrafts(ImportOrderId,ClientId,SellerCode,DeliveryAddress,CreatedBy) output inserted.Id values(@id,@client,@seller,@address,@u);",c,(SqlTransaction)tx);Add(q,"@id",id);Add(q,"@u",UserId(h));var draft=Convert.ToInt64(await q.ExecuteScalarAsync());await using var u=new SqlCommand("update RetailImportOrders set Status='DraftCreated',DraftId=@d where Id=@id",c,(SqlTransaction)tx);Add(u,"@d",draft);Add(u,"@id",id);await u.ExecuteNonQueryAsync();await tx.CommitAsync();made.Add(new{orderId=id,draftId=draft});
                 }catch{await tx.RollbackAsync();throw;}
             }catch(Exception ex){errors.Add(new{orderId=id,message=Clean(ex.Message)});}return Results.Ok(new{created=made,existing,errors});
         });
@@ -217,9 +397,30 @@ public static class RetailOrderImportModule
         var final=orderCount==0?"Failed":pending>0?"Blocked":"Detected";await using(var q=new SqlCommand("update RetailImports set Status=@s,SummaryJson=@j where Id=@id",c,(SqlTransaction)tx)){Add(q,"@s",final);Add(q,"@j",JsonSerializer.Serialize(new{orders=orderCount,pending,duplicates=duplicate}));Add(q,"@id",importId);await q.ExecuteNonQueryAsync();}await tx.CommitAsync();return new{importId,file=file.FileName,status=final,orders=orderCount,pending,duplicates=duplicate};
     }
 
-    static async Task MatchLine(SqlConnection c,SqlTransaction tx,Format format,Line line)
+    static async Task MatchLine(SqlConnection c,SqlTransaction? tx,Format format,Line line)
     {
-        await using var q=new SqlCommand(@"select distinct ProductCode,case when ExternalCode<>'' and ExternalCode=@e then 'Equivalence' else 'EAN' end from RetailProductMappings where Active=1 and FormatId=@f and ((ExternalCode<>'' and ExternalCode=@e) or (Ean<>'' and Ean=@ean and (Presentation=@p or Presentation=''))) order by case when ExternalCode<>'' and ExternalCode=@e then '0' else '1' end",c,tx);Add(q,"@f",format.Id);Add(q,"@e",line.ExternalCode);Add(q,"@ean",line.Ean);Add(q,"@p",line.Presentation);await using var r=await q.ExecuteReaderAsync();var found=new List<(string,string)>();while(await r.ReadAsync())found.Add((r.GetString(0),r.GetString(1)));var distinct=found.Select(x=>x.Item1).Distinct(StringComparer.OrdinalIgnoreCase).ToList();if(distinct.Count==1){line.ProductCode=distinct[0];line.MatchMethod=found[0].Item2;line.MatchStatus="Matched";line.Observations="Equivalencia identificada automáticamente.";}else if(distinct.Count>1){line.MatchStatus="Pending";line.Observations=$"{distinct.Count} productos equivalentes disponibles. Distribuye la cantidad solicitada.";}else{line.MatchStatus="Pending";line.Observations="Sin equivalencia confirmada. Las sugerencias no se asignan automáticamente.";}
+        await using var q=new SqlCommand(@"select distinct ProductCode,case when ExternalCode<>'' and ExternalCode=@e then 'Equivalence' else 'EAN' end MatchMethod from RetailProductMappings where Active=1 and FormatId=@f and ((ExternalCode<>'' and ExternalCode=@e) or (Ean<>'' and Ean=@ean and (Presentation=@p or Presentation=''))) order by MatchMethod desc,ProductCode",c,tx);Add(q,"@f",format.Id);Add(q,"@e",line.ExternalCode);Add(q,"@ean",line.Ean);Add(q,"@p",line.Presentation);await using var r=await q.ExecuteReaderAsync();var found=new List<(string,string)>();while(await r.ReadAsync())found.Add((r.GetString(0),r.GetString(1)));await r.DisposeAsync();var distinct=found.Select(x=>x.Item1).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if(IsPackPending(line.MatchMethod))
+        {
+            var packs=new HashSet<int>();
+            foreach(var code in distinct)
+            {
+                await using var lookup=new SqlCommand("select Pack from Products where Code=@code",c,tx);
+                Add(lookup,"@code",code);
+                if(await lookup.ExecuteScalarAsync() is int pack&&pack>0)packs.Add(pack);else packs.Add(0);
+            }
+            if(packs.Count!=1||packs.Contains(0))
+            {
+                line.Observations="Conversión pendiente. Confirma un producto LC con unidades por caja válidas.";
+                return;
+            }
+            var knownPack=packs.Single();
+            line.Quantity=PackQuantity(line.Quantity,knownPack,line.MatchMethod);
+            line.UnitPrice=PackPrice(line.UnitPrice,knownPack,line.MatchMethod);
+            line.Pack=knownPack;
+            line.MatchMethod=null;
+        }
+        if(distinct.Count==1){line.ProductCode=distinct[0];line.MatchMethod=found[0].Item2;line.MatchStatus="Matched";line.Observations="Equivalencia identificada automáticamente.";}else if(distinct.Count>1){line.MatchStatus="Pending";line.Observations=$"{distinct.Count} productos equivalentes disponibles. Distribuye la cantidad solicitada.";}else{line.MatchStatus="Pending";line.Observations="Sin equivalencia confirmada. Las sugerencias no se asignan automáticamente.";}
     }
 
     static async Task UpsertProductMapping(SqlConnection c,int formatId,string externalCode,string ean,string presentation,string productCode,int userId,SqlTransaction? tx=null,int? editingId=null)
@@ -277,16 +478,38 @@ public static class RetailOrderImportModule
 
     static void AddParsedLine(Dictionary<string,Order> orders,string sheet,Format format,int row,List<string> cells,Dictionary<string,int> map,string number,decimal quantity)
     {
-        var client=Cell(cells,map,"client");if(string.IsNullOrWhiteSpace(client))client=format.Retailer;var dc=Cell(cells,map,"destinationCode");var dn=Cell(cells,map,"destinationName");var key=$"{number}|{client}|{dc}|{dn}";if(!orders.TryGetValue(key,out var order)){order=new Order{Number=number,Client=client,DestinationCode=dc,DestinationName=dn,Address=Cell(cells,map,"deliveryAddress"),Sheet=sheet,IssueDate=Date(Cell(cells,map,"issueDate")),ReceptionStart=Date(Cell(cells,map,"receptionStart")),ReceptionEnd=Date(Cell(cells,map,"receptionEnd"))};orders[key]=order;}var pack=Decimal(Cell(cells,map,"presentation"));if(format.QuantityIsCases&&pack>0)quantity*=pack.Value;var price=Decimal(Cell(cells,map,"price"));if(format.PricePerPack&&price.HasValue&&pack>0)price/=pack.Value;if(!format.PriceIncludesTax&&price.HasValue)price*=1+format.TaxRate;order.Lines.Add(new Line{Row=row+1,ExternalCode=Cell(cells,map,"externalCode"),Ean=Cell(cells,map,"ean"),Description=Cell(cells,map,"description"),Quantity=quantity,Uom=Cell(cells,map,"uom"),Presentation=Cell(cells,map,"presentation"),Pack=pack,UnitPrice=price,PriceIncludesTax=true});
+        var client=Cell(cells,map,"client");if(string.IsNullOrWhiteSpace(client))client=format.Retailer;var dc=Cell(cells,map,"destinationCode");var dn=Cell(cells,map,"destinationName");var key=$"{number}|{client}|{dc}|{dn}";if(!orders.TryGetValue(key,out var order)){order=new Order{Number=number,Client=client,DestinationCode=dc,DestinationName=dn,Address=Cell(cells,map,"deliveryAddress"),Sheet=sheet,IssueDate=Date(Cell(cells,map,"issueDate")),ReceptionStart=Date(Cell(cells,map,"receptionStart")),ReceptionEnd=Date(Cell(cells,map,"receptionEnd"))};orders[key]=order;}var pack=Decimal(Cell(cells,map,"presentation"));var unit=Cell(cells,map,"uom");
+        var cases=format.QuantityIsCases;
+        if(format.QuantityFromUom)
+        {
+            cases=Normalize(unit) switch {
+                "CAJA" or "CAJAS" or "CAJ" or "CJ" or "CASE" or "CASES" => true,
+                "UND" or "UN" or "UNIDAD" or "UNIDADES" or "UNIT" or "UNITS" or "EA" or "EACH" => false,
+                _ => throw new RetailSampleException($"Fila {row+1}: revisa la unidad de medida. Usa unidades o cajas.")
+            };
+        }
+        var price=Decimal(Cell(cells,map,"price"));
+        var sourceQuantity=quantity;
+        var pending=format.RequireNumericPack&&(cases||format.PricePerPack&&price.HasValue)&&!(pack>0);
+        if(cases&&pack>0)quantity*=pack.Value;
+        if(format.PricePerPack&&price.HasValue&&pack>0)price/=pack.Value;
+        if(!format.PriceIncludesTax&&price.HasValue)price*=1+format.TaxRate;
+        order.Lines.Add(new Line{Row=row+1,ExternalCode=Cell(cells,map,"externalCode"),Ean=Cell(cells,map,"ean"),Description=Cell(cells,map,"description"),
+            Quantity=quantity,SourceQuantity=sourceQuantity,SourceUom=cases?"Cajas":"Unidades",Uom=unit,Presentation=Cell(cells,map,"presentation"),Pack=pack,UnitPrice=price,PriceIncludesTax=true,
+            MatchMethod=pending?(cases?(format.PricePerPack&&price.HasValue?"PackPendingBoth":"PackPendingCases"):"PackPendingPrice"):null});
     }
+    static bool IsPackPending(string? method)=>method is "PackPendingCases" or "PackPendingPrice" or "PackPendingBoth";
+    static decimal PackQuantity(decimal quantity,int pack,string? method)=>method is "PackPendingCases" or "PackPendingBoth"?quantity*pack:quantity;
+    static decimal? PackPrice(decimal? price,int pack,string? method)=>method is "PackPendingPrice" or "PackPendingBoth"?price/pack:price;
     static Dictionary<string,int> HeaderMap(List<string> cells,Dictionary<string,string[]> aliases){var map=new Dictionary<string,int>();for(var i=0;i<cells.Count;i++){var value=Normalize(cells[i]);foreach(var a in aliases)if(a.Value.Any(v=>Normalize(v)==value)){map[a.Key]=i;break;}}return map;}
     static string Cell(List<string> row,Dictionary<string,int> map,string field)=>map.TryGetValue(field,out var i)&&i<row.Count?row[i].Trim():"";
     static string Value(List<string> row,int index)=>index>=0&&index<row.Count?row[index].Trim():"";
     static string ExtractOrder(string value,string pattern){if(string.IsNullOrWhiteSpace(value))return "";if(string.IsNullOrWhiteSpace(pattern))return value.Trim();var match=Regex.Match(value,pattern,RegexOptions.IgnoreCase);return match.Success?(match.Groups.Count>1?match.Groups[1].Value:match.Value).Trim():"";}
     static int PatternScore(List<string> row,string[] patterns){var normalized=row.Select(Normalize).ToArray();return patterns.Count(pattern=>normalized.Any(cell=>cell.Contains(Normalize(pattern),StringComparison.OrdinalIgnoreCase)));}
-    static List<Assessment> AssessFormats(List<Sheet> sheets,List<Format> formats){var result=new List<Assessment>();foreach(var format in formats){var score=sheets.SelectMany(s=>s.Rows.Take(format.ScanHeaderRows)).Select(r=>PatternScore(r,format.Patterns)).DefaultIfEmpty(0).Max();var missing=new List<string>();if(format.FixedColumns.Count==0){foreach(var required in new[]{"orderNumber","quantity","description"})if(!format.Aliases.ContainsKey(required))missing.Add(required);if(!format.Aliases.ContainsKey("externalCode")&&!format.Aliases.ContainsKey("ean"))missing.Add("externalCode/EAN");}else{foreach(var required in new[]{"quantity","description"})if(!format.FixedColumns.ContainsKey(required))missing.Add(required);if(!format.FixedColumns.ContainsKey("externalCode")&&!format.FixedColumns.ContainsKey("ean"))missing.Add("externalCode/EAN");if(!format.FixedColumns.ContainsKey("orderNumber")&&format.OrderNumberHeaderColumn<=0)missing.Add("orderNumber");}result.Add(new Assessment(format,score,missing));}return result;}
+    static List<Assessment> AssessFormats(List<Sheet> sheets,List<Format> formats){var result=new List<Assessment>();foreach(var format in formats){var score=sheets.SelectMany(s=>s.Rows.Take(format.ScanHeaderRows)).Select(r=>PatternScore(r,format.Patterns)).DefaultIfEmpty(0).Max();var missing=new List<string>();if(format.FixedColumns.Count==0){foreach(var required in new[]{"orderNumber","quantity"})if(!format.Aliases.ContainsKey(required))missing.Add(required);if(!format.Aliases.ContainsKey("externalCode")&&!format.Aliases.ContainsKey("ean"))missing.Add("externalCode/EAN");}else{foreach(var required in new[]{"quantity"})if(!format.FixedColumns.ContainsKey(required))missing.Add(required);if(!format.FixedColumns.ContainsKey("externalCode")&&!format.FixedColumns.ContainsKey("ean"))missing.Add("externalCode/EAN");if(!format.FixedColumns.ContainsKey("orderNumber")&&format.OrderNumberHeaderColumn<=0)missing.Add("orderNumber");}result.Add(new Assessment(format,score,missing));}return result;}
     static List<Sheet> ReadWorkbook(IFormFile file){using var stream=file.OpenReadStream();using var reader=ExcelReaderFactory.CreateReader(stream);var sheets=new List<Sheet>();do{var rows=new List<List<string>>();while(reader.Read()){var cells=new List<string>();for(var i=0;i<reader.FieldCount;i++)cells.Add(Convert.ToString(reader.GetValue(i),CultureInfo.InvariantCulture)?.Trim()??"");rows.Add(cells);}sheets.Add(new Sheet(reader.Name,rows));}while(reader.NextResult());return sheets;}
-    static async Task<List<Format>> LoadFormats(SqlConnection c){await using var q=new SqlCommand("select Id,Name,Retailer,DetectionPatternsJson,HeaderAliasesJson,ReadingRulesJson,PriceIncludesTax from RetailImportFormats where Active=1",c);await using var r=await q.ExecuteReaderAsync();var rows=new List<Format>();while(await r.ReadAsync()){var patterns=JsonSerializer.Deserialize<string[]>(r.GetString(3),Json)??[];var aliases=JsonSerializer.Deserialize<Dictionary<string,string[]>>(r.GetString(4),Json)??new();var rules=JsonDocument.Parse(r.GetString(5)).RootElement.Clone();var fixedColumns=rules.TryGetProperty("fixedColumns",out var fc)?JsonSerializer.Deserialize<Dictionary<string,int>>(fc.GetRawText(),Json)??new():new();int Int(string key,int fallback=0)=>rules.TryGetProperty(key,out var v)&&v.TryGetInt32(out var n)?n:fallback;string Text(string key,string fallback="")=>rules.TryGetProperty(key,out var v)?v.GetString()??fallback:fallback;bool Bool(string key)=>rules.TryGetProperty(key,out var v)&&v.ValueKind==JsonValueKind.True;decimal Number(string key,decimal fallback)=>rules.TryGetProperty(key,out var v)&&v.TryGetDecimal(out var n)?n:fallback;rows.Add(new Format(r.GetInt32(0),r.GetString(1),r.GetString(2),patterns,aliases,fixedColumns,r.GetBoolean(6),Bool("quantityIsCases"),Bool("pricePerPack"),Number("taxRate",.18m),Int("scanHeaderRows",80),Int("orderNumberHeaderColumn"),Int("orderMarkerColumn"),Text("orderNumberRegex","(\\d{5,})"),Text("orderMarkerRegex","(?:O/?C)\\s*(\\d{5,})")));}return rows;}
+    static async Task<List<Format>> LoadFormats(SqlConnection c){await using var q=new SqlCommand("select Id,Name,Retailer,DetectionPatternsJson,HeaderAliasesJson,ReadingRulesJson,PriceIncludesTax from RetailImportFormats where Active=1",c);await using var r=await q.ExecuteReaderAsync();var rows=new List<Format>();while(await r.ReadAsync()){rows.Add(ReadFormat(r.GetInt32(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5),r.GetBoolean(6)));}return rows;}
+    static Format ReadFormat(int id,string name,string retailer,string patternsJson,string aliasesJson,string rulesJson,bool includesTax){var patterns=JsonSerializer.Deserialize<string[]>(patternsJson,Json)??[];var aliases=JsonSerializer.Deserialize<Dictionary<string,string[]>>(aliasesJson,Json)??new();var rules=JsonDocument.Parse(rulesJson).RootElement.Clone();var fixedColumns=rules.TryGetProperty("fixedColumns",out var fc)?JsonSerializer.Deserialize<Dictionary<string,int>>(fc.GetRawText(),Json)??new():new();int Int(string key,int fallback=0)=>rules.TryGetProperty(key,out var v)&&v.TryGetInt32(out var n)?n:fallback;string Text(string key,string fallback="")=>rules.TryGetProperty(key,out var v)?v.GetString()??fallback:fallback;bool Bool(string key)=>rules.TryGetProperty(key,out var v)&&v.ValueKind==JsonValueKind.True;decimal Number(string key,decimal fallback)=>rules.TryGetProperty(key,out var v)&&v.TryGetDecimal(out var n)?n:fallback;return new Format(id,name,retailer,patterns,aliases,fixedColumns,includesTax,Bool("quantityIsCases"),Bool("quantityFromUom"),Bool("requireNumericPack"),Bool("pricePerPack"),Number("taxRate",.18m),Int("scanHeaderRows",80),Int("orderNumberHeaderColumn"),Int("orderMarkerColumn"),Text("orderNumberRegex","(\\d{5,})"),Text("orderMarkerRegex","(?:O/?C)\\s*(\\d{5,})"));}
     static string BusinessKey(int formatId,string order,string client,string destination)=>$"retail:{formatId}:{Normalize(order)}:{Normalize(client)}:{Normalize(destination)}";
     static async Task AcquireOrderLock(SqlConnection c,SqlTransaction tx,string resource){await using var q=new SqlCommand("declare @result int;exec @result=sys.sp_getapplock @Resource=@resource,@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=15000;if @result<0 throw 51000,'Otra importación está procesando la misma OC. Intenta nuevamente.',1",c,tx);Add(q,"@resource",resource);await q.ExecuteNonQueryAsync();}
     static string Fingerprint(Order o){var raw=string.Join("|",o.Lines.OrderBy(x=>x.Row).Select(x=>$"{x.ExternalCode}:{x.Ean}:{x.Quantity}:{x.UnitPrice}"));return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw))).ToLowerInvariant();}
@@ -294,10 +517,79 @@ public static class RetailOrderImportModule
     static decimal? Decimal(string x)=>decimal.TryParse(x,NumberStyles.Any,CultureInfo.InvariantCulture,out var a)?a:decimal.TryParse(x,NumberStyles.Any,new CultureInfo("es-PE"),out a)?a:null;
     static DateTime? Date(string x){if(DateTime.TryParse(x,CultureInfo.InvariantCulture,DateTimeStyles.None,out var d))return d;if(double.TryParse(x,NumberStyles.Any,CultureInfo.InvariantCulture,out var n)&&n>1)return DateTime.FromOADate(n);return null;}
     static string Normalize(string s){var d=(s??"").Normalize(NormalizationForm.FormD);return new string(d.Where(c=>CharUnicodeInfo.GetUnicodeCategory(c)!=UnicodeCategory.NonSpacingMark).Select(c=>char.IsLetterOrDigit(c)?char.ToUpperInvariant(c):' ').ToArray()).Replace("  "," ").Trim();}
+    static string PortfolioCodeSql(string client,string code)=>$"""
+        exists(select 1 from dbo.fn_CommercialPortfolio(convert(date,dateadd(hour,-5,sysutcdatetime()))) portfolio
+            join Users owner on owner.Id=portfolio.SellerUserId and owner.Active=1 and owner.Role='Seller'
+            join UserSellerCodes assignment on assignment.UserId=owner.Id
+            join Sellers eligible on eligible.Code=assignment.SellerCode and eligible.Active=1
+            where portfolio.ClientId={client}.Id and {code}=eligible.Code)
+        """;
+
+    static string AssignedCodeSql(string client,string code)=>$"""
+        ({PortfolioCodeSql(client,code)} or
+            (not {PortfolioCodeSql(client,"eligible.Code")} and exists(
+                select 1 from Sellers direct where direct.Code={client}.SellerCode and direct.Active=1 and direct.Code={code})))
+        """;
+
+    static string AllowedCodeSql(string client,string code)=>$"""
+        (exists(select 1 from Sellers valid where valid.Active=1 and valid.Code={code}) and (
+            {AssignedCodeSql(client,code)} or
+            (not {PortfolioCodeSql(client,"eligible.Code")} and not exists(
+                select 1 from Sellers direct where direct.Active=1 and direct.Code={client}.SellerCode))))
+        """;
+
+    static string LocationLookupSql(string order,string alias)=>$"""
+        outer apply (
+          select top (1) mapping.Id,mapping.ClientId,mapping.SellerCode,mapping.DeliveryAddress,mapping.Active
+          from RetailLocationMappings mapping join RetailImportFormats format on format.Id=mapping.FormatId
+          where format.Retailer={order}.Retailer and (
+             ({order}.ExternalDestinationCode<>'' and mapping.ExternalDestinationCode={order}.ExternalDestinationCode)
+             or ({order}.ExternalDestinationCode='' and mapping.ExternalDestinationCode='' and
+                 mapping.ExternalClient={order}.ExternalClient and mapping.ExternalDestinationName={order}.ExternalDestinationName))
+          order by mapping.Active desc,
+            case when mapping.FormatId={order}.FormatId and mapping.ExternalClient={order}.ExternalClient
+              and mapping.ExternalDestinationName={order}.ExternalDestinationName then 0 else 1 end,
+            mapping.UpdatedAt desc,mapping.Id desc
+        ) {alias}
+        """;
+
+    static async Task<IResult> SaveLocation(string connectionString,int? id,LocationEditInput input,HttpContext context)
+    {
+        if(!context.User.IsInRole("Admin"))return Results.Forbid();
+        var client=input.ExternalClient.Trim();
+        var code=input.DestinationCode.Trim();
+        var destination=input.Destination.Trim();
+        var address=input.DeliveryAddress.Trim();
+        var seller=input.SellerCode.Trim();
+        if(client.Length is 0 or >160 || code.Length>100 || destination.Length>200 || address.Length>300 || seller.Length is 0 or >30)
+            return Results.BadRequest(new{message="Revisa el cliente externo, el destino, la dirección y el código comercial."});
+        await using var connection=await Open(connectionString);
+        await using var command=new SqlCommand("""
+            if not exists(select 1 from RetailImportFormats where Id=@format)
+                or not exists(select 1 from Clients where Id=@client)
+                or not exists(select 1 from Sellers where Code=@seller)
+                throw 51000,'Selecciona un formato, un cliente interno y un código comercial existentes.',1;
+            if @id is null
+                insert RetailLocationMappings(FormatId,ExternalClient,ExternalDestinationCode,ExternalDestinationName,ClientId,DeliveryAddress,SellerCode,UpdatedBy)
+                values(@format,@external,@code,@destination,@client,@address,@seller,@user);
+            else
+                update RetailLocationMappings set FormatId=@format,ExternalClient=@external,ExternalDestinationCode=@code,
+                    ExternalDestinationName=@destination,ClientId=@client,DeliveryAddress=@address,SellerCode=@seller,Active=@active,
+                    UpdatedAt=sysutcdatetime(),UpdatedBy=@user where Id=@id;
+            """,connection);
+        Add(command,"@id",(object?)id??DBNull.Value);Add(command,"@format",input.FormatId);Add(command,"@external",client);
+        Add(command,"@code",code);Add(command,"@destination",destination);Add(command,"@client",input.ClientId);
+        Add(command,"@address",address);Add(command,"@seller",seller);Add(command,"@active",input.Active);Add(command,"@user",UserId(context));
+        try{return await command.ExecuteNonQueryAsync()==0?Results.NotFound():Results.NoContent();}
+        catch(SqlException ex) when(ex.Number is 2601 or 2627){return Results.Conflict(new{message="Este destino ya tiene una asociación. Edita el registro existente."});}
+        catch(SqlException ex) when(ex.Number==51000){return Results.BadRequest(new{message=Clean(ex.Message)});}
+    }
+
     static int UserId(HttpContext h)=>int.Parse(h.User.FindFirst("uid")!.Value);static async Task<SqlConnection> Open(string cs){var c=new SqlConnection(cs);await c.OpenAsync();return c;}static void Add(SqlCommand q,string n,object value)=>q.Parameters.AddWithValue(n,value);static string Clean(string x)=>x.Split('\n')[0].Replace("Microsoft.Data.SqlClient.SqlException","").Trim();
-    record Sheet(string Name,List<List<string>> Rows);record Format(int Id,string Name,string Retailer,string[] Patterns,Dictionary<string,string[]> Aliases,Dictionary<string,int> FixedColumns,bool PriceIncludesTax,bool QuantityIsCases,bool PricePerPack,decimal TaxRate,int ScanHeaderRows,int OrderNumberHeaderColumn,int OrderMarkerColumn,string OrderNumberRegex,string OrderMarkerRegex);record Assessment(Format Format,int Score,List<string> Missing);record Detected(Format Format,List<Order> Orders);
+    sealed class RetailSampleException(string message) : Exception(message) { }
+    record Sheet(string Name,List<List<string>> Rows);record Format(int Id,string Name,string Retailer,string[] Patterns,Dictionary<string,string[]> Aliases,Dictionary<string,int> FixedColumns,bool PriceIncludesTax,bool QuantityIsCases,bool QuantityFromUom,bool RequireNumericPack,bool PricePerPack,decimal TaxRate,int ScanHeaderRows,int OrderNumberHeaderColumn,int OrderMarkerColumn,string OrderNumberRegex,string OrderMarkerRegex);record Assessment(Format Format,int Score,List<string> Missing);record Detected(Format Format,List<Order> Orders);
     sealed class Order{public string Number="",Client="",DestinationCode="",DestinationName="",Address="",Sheet="";public DateTime? IssueDate,ReceptionStart,ReceptionEnd;public List<Line> Lines=new();}
-    sealed class Line{public int Row;public string ExternalCode="",Ean="",Description="",Uom="",Presentation="",MatchStatus="Pending",Observations="";public decimal Quantity;public decimal? Pack,UnitPrice;public bool PriceIncludesTax;public string? ProductCode,MatchMethod;}
+    sealed class Line{public int Row;public string ExternalCode="",Ean="",Description="",Uom="",Presentation="",MatchStatus="Pending",Observations="";public decimal Quantity,SourceQuantity;public string SourceUom="";public decimal? Pack,UnitPrice;public bool PriceIncludesTax;public string? ProductCode,MatchMethod;}
 }
 public record FormatInput(string Name,string Retailer,JsonElement DetectionPatterns,JsonElement HeaderAliases,JsonElement ReadingRules,bool PriceIncludesTax,bool Active);
 public record ProductMappingInput(string ProductCode);
@@ -305,6 +597,7 @@ public record ProductMappingEditInput(int FormatId,string ExternalCode,string Ea
 public record LineAllocationsInput(List<LineAllocationInput> Items);
 public record LineAllocationInput(string ProductCode,decimal Boxes,decimal Units);
 public record LocationMappingInput(int ClientId,string DeliveryAddress,string SellerCode);
+public record LocationEditInput(int FormatId,string ExternalClient,string DestinationCode,string Destination,int ClientId,string DeliveryAddress,string SellerCode,bool Active);
 public record CreateDraftsInput(long[] OrderIds);
 public record ConvertedDraftInput(int OrderId);
 internal record DraftLineRow(long SourceLineId,string ProductCode,string Description,string Size,int Pack,decimal SourceRequested,decimal Allocated,decimal Price,decimal Stock,int RowNumber);

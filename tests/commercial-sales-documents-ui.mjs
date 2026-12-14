@@ -28,10 +28,20 @@ try{
       const documents=await json(endpoint+"?"+query);
       assert.equal(cents(documents.total),cents(row.actualToDate),`${year}: ${row.name}`);
       assert.equal(documents.rows.length,Math.min(documents.count,10));
+      assert.ok(documents.rows.every(item=>!item.historical||item.orderNumber));
     }
     console.log(`Noviembre ${year}: ${base.rows.length} columnas y total conciliados.`);
   }
   const params=new URLSearchParams(scope);
+  const exceptionResults=[];
+  for(const month of [11,12]){
+    const end=month===11?30:31;
+    const result=await json(endpoint+`?from=2025-${month}-01&to=2025-${month}-${end}&search=CFN01002062`);
+    assert.equal(result.count,1);
+    exceptionResults.push(result.rows[0]);
+  }
+  assert.ok(exceptionResults.every(row=>row.adjustment&&row.orderNumber==="E01-11-2025-0004"&&!row.orderId));
+  assert.equal(cents(exceptionResults.reduce((sum,row)=>sum+row.amount,0)),-416760);
   const all=await json(endpoint+"?"+params);
   const next=await json(endpoint+"?"+params+"&page=2");
   assert.equal(new Set([...all.rows,...next.rows].map(row=>row.key)).size,20);
@@ -52,7 +62,25 @@ try{
   await page.getByRole("button",{name:"Seguimiento mensual",exact:true}).click();
   await page.getByRole("combobox",{name:"Año",exact:true}).selectOption("2026");
   await page.getByRole("combobox",{name:"Mes",exact:true}).selectOption("11");
-  const total=page.locator(".st-matrix tr.actualToDate td").last().getByRole("button");
+  const nov=await json("/api/reports/sales-tracking?year=2026&month=11&cutoff=2026-11-30");
+  const sellerIndex=nov.rows.findIndex(row=>row.code.startsWith("USER:")&&row.actualToDate!==0);
+  assert.ok(sellerIndex>=0);
+  const amounts=page.locator(".st-matrix tr.actualToDate td");
+  await amounts.nth(sellerIndex).getByRole("button").click();
+  await page.getByRole("dialog",{name:/Detalle de ventas/}).locator("tbody tr").first().waitFor();
+  assert.equal(await page.getByRole("dialog",{name:/Detalle de ventas/}).locator("thead th").count(),5);
+  await page.keyboard.press("Escape");
+  for(const [index,row] of nov.rows.entries()){
+    if(!["BRAND:AUTOSERVICIOS","BRAND:OFICINA","BRAND:ALIMENTOS","BRAND:LIMPIEZA","BRAND:OTROS"].includes(row.code))continue;
+    const button=amounts.nth(index).getByRole("button");
+    if(!await button.count())continue;
+    await button.click();
+    const grouped=page.getByRole("dialog",{name:/Detalle de ventas/});
+    await grouped.getByRole("columnheader",{name:"Vendedor"}).waitFor();
+    await page.keyboard.press("Escape");
+    await grouped.waitFor({state:"hidden"});
+  }
+  const total=amounts.last().getByRole("button");
   await total.click();
   const dialog=page.getByRole("dialog",{name:/Detalle de ventas/});
   await dialog.locator("tbody tr").first().waitFor();
@@ -61,8 +89,9 @@ try{
   const search=dialog.getByRole("searchbox");
   await search.fill(historical.document.toLowerCase());
   await dialog.getByText(/Subtotal filtrado/).waitFor();
-  await dialog.getByRole("button",{name:historical.document,exact:true}).first().click();
-  const lines=page.getByRole("dialog",{name:historical.document,exact:true});
+  assert.equal(await dialog.getByRole("button",{name:historical.document,exact:true}).count(),0);
+  await dialog.getByRole("link",{name:historical.orderNumber,exact:true}).first().click();
+  const lines=page.getByRole("dialog",{name:historical.orderNumber,exact:true});
   await lines.getByRole("columnheader",{name:"Producto"}).waitFor();
   await page.keyboard.press("Escape");
   await lines.waitFor({state:"hidden"});
@@ -73,12 +102,22 @@ try{
   await dialog.locator('th[aria-sort=descending]').filter({hasText:"Importe neto"}).waitFor();
   await dialog.getByRole("button",{name:"Página 2",exact:true}).click();
   await dialog.getByText(/Mostrando 11–20/).waitFor();
+  const size=dialog.getByRole("combobox",{name:"Registros por página"});
+  await size.click();
+  await dialog.getByRole("option",{name:"25",exact:true}).click();
+  await dialog.getByText(/Mostrando 1–25/).waitFor();
+  assert.equal(await dialog.locator("tbody tr").count(),25);
+  await size.click();
+  await dialog.getByRole("option",{name:"10",exact:true}).click();
+  await dialog.getByText(/Mostrando 1–10/).waitFor();
+  await dialog.locator(".sd-range-trigger").click();
   await dialog.getByLabel("Desde",{exact:true}).fill("31/10/2026");
   await dialog.getByRole("alert").filter({hasText:/Usa una fecha entre/}).waitFor();
   await dialog.getByRole("button",{name:"Calendario desde"}).click();
   const calendar=dialog.getByRole("group",{name:"Calendario de fechas de venta"});
   await calendar.getByRole("button",{name:"10/11/2026",exact:true}).click();
   await dialog.getByText(/Subtotal filtrado/).waitFor();
+  await dialog.getByRole("button",{name:"Listo",exact:true}).click();
   const download=page.waitForEvent("download");
   await dialog.getByRole("button",{name:"Exportar a Excel"}).click();
   assert.match((await download).suggestedFilename(),/2026-11-10-2026-11-30\.xlsx$/);
