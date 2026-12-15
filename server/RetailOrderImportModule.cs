@@ -192,10 +192,125 @@ public static class RetailOrderImportModule
             await using var r=await q.ExecuteReaderAsync();var rows=new List<object>();while(await r.ReadAsync())rows.Add(new{id=r.GetInt64(0),fileName=r.GetString(1),status=r.GetString(2),createdAt=r.GetDateTime(3),user=r.GetString(4),orders=r.GetInt32(5),drafts=r.IsDBNull(6)?0:r.GetInt32(6)});return Results.Ok(rows);
         });
 
+        group.MapGet("/history-page",async(string? q,string? state,int? days,int? page,HttpContext h)=>
+        {
+            const int pageSize=5;
+            await using var c=await Open(connectionString);
+            await using var query=new SqlCommand($"""
+                select i.Id,i.FileName,i.Status,i.CreatedAt,u.UserName,
+                       count(o.Id) Orders,
+                       sum(case when outcome.State='Issued' then 1 else 0 end) Emitted,
+                       sum(case when outcome.State in ('Issued','Demand','DemandLegacy') then 1 else 0 end) Resolved,
+                       sum(case when outcome.State in ('Review','Retry','Audit') then 1 else 0 end) NeedsReview,
+                       count(case when o.Id is not null and (outcome.State in ('Prepare','Ready','Retry')
+                            or (outcome.State='Review' and (draft.Id is null or tracked.Accessible=1))) then 1 end) Actionable
+                into #history
+                from RetailImports i join Users u on u.Id=i.UploadedBy
+                left join RetailImportOrders o on o.ImportId=i.Id
+                {TrackingSql("@user")}
+                where (@admin=1 or i.UploadedBy=@user)
+                  and (@days=0 or i.CreatedAt>=dateadd(day,-@days,sysutcdatetime()))
+                  and (@q='' or convert(varchar(20),i.Id)=@q
+                    or charindex(@q,i.FileName collate Latin1_General_100_CI_AI)>0
+                    or exists(select 1 from RetailImportOrders match where match.ImportId=i.Id
+                       and charindex(@q,match.ExternalOrderNumber collate Latin1_General_100_CI_AI)>0))
+                group by i.Id,i.FileName,i.Status,i.CreatedAt,u.UserName;
+                select *,case when Orders>0 and Resolved=Orders then 'completed'
+                       when NeedsReview>0 or Status='Failed' then 'review' else 'progress' end as State
+                into #classified from #history;
+                select count(*),count(case when State='completed' then 1 end),
+                       count(case when State='progress' then 1 end),count(case when State='review' then 1 end),
+                       count(case when @state='' or State=@state then 1 end)
+                from #classified;
+                select h.Id,h.FileName,h.State,h.CreatedAt,h.UserName,h.Orders,h.Emitted,datalength(i.FileContent),h.Resolved,h.Actionable
+                from #classified h join RetailImports i on i.Id=h.Id
+                where @state='' or h.State=@state
+                order by h.CreatedAt desc,h.Id desc offset @offset rows fetch next 5 rows only;
+                """,c);
+            var search=(q??"").Trim();
+            if(search.StartsWith("#",StringComparison.Ordinal))search=search[1..];
+            Add(query,"@q",search.Length>200?search[..200]:search);
+            Add(query,"@state",state is "completed" or "progress" or "review"?state:"");
+            Add(query,"@days",Math.Clamp(days??0,0,365));
+            Add(query,"@offset",(Math.Clamp(page??1,1,1_000_000)-1)*pageSize);
+            Add(query,"@admin",h.User.IsInRole("Admin"));Add(query,"@user",UserId(h));
+            await using var reader=await query.ExecuteReaderAsync();
+            await reader.ReadAsync();
+            var summary=new{total=reader.GetInt32(0),completed=reader.GetInt32(1),progress=reader.GetInt32(2),review=reader.GetInt32(3),filtered=reader.GetInt32(4)};
+            await reader.NextResultAsync();
+            var rows=new List<object>();
+            while(await reader.ReadAsync())
+                rows.Add(new{id=reader.GetInt64(0),fileName=reader.GetString(1),state=reader.GetString(2),createdAt=DateTime.SpecifyKind(reader.GetDateTime(3),DateTimeKind.Utc),
+                    user=reader.GetString(4),orders=reader.GetInt32(5),emitted=reader.GetInt32(6),fileBytes=Convert.ToInt64(reader.GetValue(7)),resolved=reader.GetInt32(8),canContinue=reader.GetInt32(9)>0});
+            return Results.Ok(new{summary,rows,pageSize});
+        });
+
         group.MapGet("/imports/{id:long}",async(long id,HttpContext h)=>
         {
-            await using var c=await Open(connectionString);await using var q=new SqlCommand($@"select o.Id,o.Retailer,o.ExternalOrderNumber,o.ExternalClient,o.ExternalDestinationCode,o.ExternalDestinationName,o.DeliveryAddress,o.IssueDate,o.Status,o.PreviousOrderId,o.DraftId,count(l.Id),sum(case when l.MatchStatus='Matched' then 1 else 0 end),sum(case when l.MatchStatus<>'Matched' then 1 else 0 end),convert(bit,case when m.Active=1 and exists(select 1 from Clients c where c.Id=m.ClientId and {AllowedCodeSql("c","m.SellerCode")}) then 1 else 0 end) from RetailImportOrders o join RetailImports i on i.Id=o.ImportId left join RetailImportLines l on l.ImportOrderId=o.Id {LocationLookupSql("o","m")} where o.ImportId=@id and (@admin=1 or i.UploadedBy=@u) group by o.Id,o.FormatId,o.Retailer,o.ExternalOrderNumber,o.ExternalClient,o.ExternalDestinationCode,o.ExternalDestinationName,o.DeliveryAddress,o.IssueDate,o.Status,o.PreviousOrderId,o.DraftId,m.Active,m.ClientId,m.SellerCode order by o.ExternalOrderNumber,o.ExternalDestinationName",c);Add(q,"@id",id);Add(q,"@admin",h.User.IsInRole("Admin"));Add(q,"@u",UserId(h));
-            await using var r=await q.ExecuteReaderAsync();var rows=new List<object>();while(await r.ReadAsync())rows.Add(new{id=r.GetInt64(0),retailer=r.GetString(1),orderNumber=r.GetString(2),client=r.GetString(3),destinationCode=r.GetString(4),destination=r.GetString(5),deliveryAddress=r.GetString(6),issueDate=r.IsDBNull(7)?(DateTime?)null:r.GetDateTime(7),status=r.GetString(8),previousOrderId=r.IsDBNull(9)?(long?)null:r.GetInt64(9),draftId=r.IsDBNull(10)?(long?)null:r.GetInt64(10),lines=r.GetInt32(11),matched=r.GetInt32(12),pending=r.GetInt32(13),locationMapped=r.GetBoolean(14)});return Results.Ok(rows);
+            await using var c=await Open(connectionString);
+            await using var q=new SqlCommand($"""
+                select o.Id,o.Retailer,o.ExternalOrderNumber,o.ExternalClient,o.ExternalDestinationCode,
+                       o.ExternalDestinationName,o.DeliveryAddress,o.IssueDate,o.Status,o.PreviousOrderId,
+                       case when tracked.Accessible=1 then draft.Id end,lines.Total,lines.Matched,lines.Pending,
+                       setup.LocationMapped,case when tracked.Accessible=1 and outcome.State='Issued' then actual.Id end,
+                       draft.IssueState,draft.IssueMessage,case when tracked.Accessible=1 then actual.Number end,
+                       coalesce(case when tracked.Accessible=1 then coalesce(actual.DeliveryAddress,draft.DeliveryAddress) end,m.DeliveryAddress),
+                       coalesce(case when tracked.Accessible=1 then coalesce(actual.ClientName,dc.Name) end,mc.Name),
+                       coalesce(case when tracked.Accessible=1 then (select sum(QuantityUnits*UnitPrice) from OrderItems where OrderId=actual.Id) end,lines.Amount),
+                       convert(bit,case when exists(select 1 from UnmetDemand where OrderId=actual.Id) then 1 else 0 end),
+                       outcome.State,case when outcome.State in ('Demand','DemandLegacy','Audit') and tracked.Accessible=1 then draft.Id end
+                from RetailImportOrders o join RetailImports i on i.Id=o.ImportId
+                {TrackingSql("@u")}
+                left join Clients dc on dc.Id=draft.ClientId
+                left join Clients mc on mc.Id=m.ClientId
+                where o.ImportId=@id and (@admin=1 or i.UploadedBy=@u)
+                order by o.ExternalOrderNumber,o.ExternalDestinationName,o.Id
+                """,c);
+            Add(q,"@id",id);Add(q,"@admin",h.User.IsInRole("Admin"));Add(q,"@u",UserId(h));
+            await using var r=await q.ExecuteReaderAsync();
+            var rows=new List<object>();
+            while(await r.ReadAsync())
+            {
+                var state=r.GetString(23);
+                rows.Add(new{id=r.GetInt64(0),retailer=r.GetString(1),orderNumber=r.GetString(2),client=r.GetString(3),
+                    destinationCode=r.GetString(4),destination=r.GetString(5),deliveryAddress=r.GetString(6),
+                    issueDate=r.IsDBNull(7)?(DateTime?)null:r.GetDateTime(7),status=r.GetString(8),
+                    previousOrderId=r.IsDBNull(9)?(long?)null:r.GetInt64(9),draftId=r.IsDBNull(10)?(long?)null:r.GetInt64(10),
+                    lines=r.GetInt32(11),matched=r.GetInt32(12),pending=r.GetInt32(13),locationMapped=r.GetBoolean(14),
+                    convertedOrderId=r.IsDBNull(15)?(int?)null:r.GetInt32(15),demandOnly=state is "Demand" or "DemandLegacy",
+                    issueState=r.IsDBNull(16)?null:r.GetString(16),issueMessage=r.IsDBNull(17)?null:r.GetString(17),
+                    internalNumber=r.IsDBNull(18)?null:r.GetString(18),resolvedAddress=r.IsDBNull(19)?null:r.GetString(19),
+                    resolvedClient=r.IsDBNull(20)?null:r.GetString(20),amount=r.IsDBNull(21)?(decimal?)null:r.GetDecimal(21),
+                    adjusted=r.GetBoolean(22),resolution=state,demandDraftId=r.IsDBNull(24)?(long?)null:r.GetInt64(24)});
+            }
+            return Results.Ok(rows);
+        });
+
+        group.MapGet("/drafts/{id:long}/demand",async(long id,HttpContext h)=>
+        {
+            await using var c=await Open(connectionString);
+            await using var q=new SqlCommand($"""
+                select o.ExternalOrderNumber,draft.ConvertedAt,draft.StockConfirmedAt,e.ProductCode,e.ProductDescription,
+                       e.RequestedQuantity,e.IssuedQuantity,e.UnmetQuantity,e.AvailableStock
+                from RetailOrderDrafts draft join RetailImportOrders o on o.Id=draft.ImportOrderId
+                outer apply ({DemandEvidenceSql}) e
+                where draft.Id=@id and draft.CompletedWithoutOrder=1 and (@admin=1 or draft.CreatedBy=@u)
+                order by e.ProductCode,e.Id
+                """,c);
+            Add(q,"@id",id);Add(q,"@admin",h.User.IsInRole("Admin"));Add(q,"@u",UserId(h));
+            await using var r=await q.ExecuteReaderAsync();
+            if(!await r.ReadAsync())return Results.NotFound(new{message="No encontramos el detalle de la demanda."});
+            var orderNumber=r.GetString(0);
+            DateTime? ReadUtc(int column)=>r.IsDBNull(column)?null:DateTime.SpecifyKind(r.GetDateTime(column),DateTimeKind.Utc);
+            var closedAt=ReadUtc(1);var confirmedAt=ReadUtc(2);
+            var rows=new List<object>();
+            do
+            {
+                if(!r.IsDBNull(3))
+                    rows.Add(new{code=r.GetString(3),product=r.GetString(4),requested=r.GetDecimal(5),
+                        issued=r.GetDecimal(6),unmet=r.GetDecimal(7),stock=r.GetDecimal(8)});
+            }while(await r.ReadAsync());
+            return Results.Ok(new{orderNumber,closedAt,confirmedAt,lines=rows});
         });
 
         group.MapGet("/orders/{id:long}/lines",async(long id,HttpContext h)=>
@@ -345,8 +460,8 @@ public static class RetailOrderImportModule
             {
                 await using var tx=await c.BeginTransactionAsync(IsolationLevel.Serializable);try
                 {
-                    int format;string number,client,destination,status;await using(var state=new SqlCommand("select FormatId,ExternalOrderNumber,ExternalClient,ExternalDestinationCode,Status from RetailImportOrders with(updlock,holdlock) where Id=@id",c,(SqlTransaction)tx)){Add(state,"@id",id);await using var r=await state.ExecuteReaderAsync();if(!await r.ReadAsync())throw new InvalidOperationException("Orden detectada no encontrada.");format=r.GetInt32(0);number=r.GetString(1);client=r.GetString(2);destination=r.GetString(3);status=r.GetString(4);}await AcquireOrderLock(c,(SqlTransaction)tx,BusinessKey(format,number,client,destination));
-                    long? openDraft=null;int? activeOrder=null;await using(var prior=new SqlCommand(@"select top 1 d.Id,d.ConvertedOrderId,isnull(actual.Status,'') from RetailImportOrders source join RetailOrderDrafts d on d.ImportOrderId=source.Id left join Orders actual on actual.Id=d.ConvertedOrderId where source.FormatId=@f and source.ExternalOrderNumber=@o and source.ExternalClient=@c and source.ExternalDestinationCode=@d and d.Status in('Open','Converted') order by case when d.Status='Converted' and isnull(actual.Status,'')<>'Annulled' then 0 when d.Status='Open' then 1 else 2 end,d.Id desc",c,(SqlTransaction)tx)){Add(prior,"@f",format);Add(prior,"@o",number);Add(prior,"@c",client);Add(prior,"@d",destination);await using var r=await prior.ExecuteReaderAsync();if(await r.ReadAsync()){var orderStatus=r.GetString(2);if(!r.IsDBNull(1)&&orderStatus!="Annulled")activeOrder=r.GetInt32(1);else if(r.IsDBNull(1))openDraft=r.GetInt64(0);}}
+                    int format;string number,client,destination,status;await using(var state=new SqlCommand("select o.FormatId,o.ExternalOrderNumber,o.ExternalClient,o.ExternalDestinationCode,o.Status from RetailImportOrders o with(updlock,holdlock) join RetailImports i on i.Id=o.ImportId where o.Id=@id and (@admin=1 or i.UploadedBy=@user)",c,(SqlTransaction)tx)){Add(state,"@id",id);Add(state,"@admin",h.User.IsInRole("Admin"));Add(state,"@user",UserId(h));await using var r=await state.ExecuteReaderAsync();if(!await r.ReadAsync())throw new InvalidOperationException("Orden detectada no encontrada.");format=r.GetInt32(0);number=r.GetString(1);client=r.GetString(2);destination=r.GetString(3);status=r.GetString(4);}await AcquireOrderLock(c,(SqlTransaction)tx,BusinessKey(format,number,client,destination));
+                    long? openDraft=null;int? activeOrder=null;await using(var prior=new SqlCommand(@"select top 1 d.Id,d.ConvertedOrderId,isnull(actual.Status,''),d.CompletedWithoutOrder from RetailImportOrders source join RetailOrderDrafts d on d.ImportOrderId=source.Id left join Orders actual on actual.Id=d.ConvertedOrderId where source.FormatId=@f and source.ExternalOrderNumber=@o and source.ExternalClient=@c and source.ExternalDestinationCode=@d and d.Status in('Open','Converted') order by case when d.Status='Converted' and isnull(actual.Status,'')<>'Annulled' then 0 when d.Status='Open' then 1 else 2 end,d.Id desc",c,(SqlTransaction)tx)){Add(prior,"@f",format);Add(prior,"@o",number);Add(prior,"@c",client);Add(prior,"@d",destination);await using var r=await prior.ExecuteReaderAsync();if(await r.ReadAsync()){var orderStatus=r.GetString(2);if(r.GetBoolean(3))throw new InvalidOperationException("La demanda no atendida de esta OC ya fue registrada.");if(!r.IsDBNull(1)&&orderStatus!="Annulled")activeOrder=r.GetInt32(1);else if(r.IsDBNull(1))openDraft=r.GetInt64(0);}}
                     if(activeOrder.HasValue)throw new InvalidOperationException($"La OC ya fue emitida como pedido {activeOrder.Value}.");if(openDraft.HasValue){await tx.CommitAsync();existing.Add(new{orderId=id,draftId=openDraft.Value});continue;}if(status!="Ready"&&status!="Changed")throw new InvalidOperationException("La OC todavía requiere revisión antes de generar el borrador.");
                     await using var q=new SqlCommand($@"declare @client int,@seller varchar(30),@address nvarchar(300);select top 1 @client=m.ClientId,@seller=m.SellerCode,@address=case when m.DeliveryAddress='' then coalesce(nullif(o.ExternalDestinationName,''),nullif(o.DeliveryAddress,''),o.ExternalDestinationCode) else m.DeliveryAddress end from RetailImportOrders o {LocationLookupSql("o","m")} join Clients c on c.Id=m.ClientId where o.Id=@id and m.Active=1 and {AllowedCodeSql("c","m.SellerCode")};if @client is null throw 51000,'Falta asociar cliente, local y código comercial.',1;if exists(select 1 from RetailImportLines where ImportOrderId=@id and (MatchStatus<>'Matched' or not exists(select 1 from RetailImportLineAllocations a where a.ImportLineId=RetailImportLines.Id))) throw 51000,'Existen productos pendientes de asociación o distribución.',1;insert RetailOrderDrafts(ImportOrderId,ClientId,SellerCode,DeliveryAddress,CreatedBy) output inserted.Id values(@id,@client,@seller,@address,@u);",c,(SqlTransaction)tx);Add(q,"@id",id);Add(q,"@u",UserId(h));var draft=Convert.ToInt64(await q.ExecuteScalarAsync());await using var u=new SqlCommand("update RetailImportOrders set Status='DraftCreated',DraftId=@d where Id=@id",c,(SqlTransaction)tx);Add(u,"@d",draft);Add(u,"@id",id);await u.ExecuteNonQueryAsync();await tx.CommitAsync();made.Add(new{orderId=id,draftId=draft});
                 }catch{await tx.RollbackAsync();throw;}
@@ -359,14 +474,8 @@ public static class RetailOrderImportModule
         });
 
         group.MapGet("/drafts/{id:long}",async(long id,HttpContext h)=>
-        {
-            await using var c=await Open(connectionString);await using var q=new SqlCommand(@"select d.Id,d.ClientId,c.Code,c.Name,c.Ruc,c.FiscalAddress,d.DeliveryAddress,c.PaymentTerms,d.SellerCode,o.ExternalOrderNumber,o.Retailer,l.Id,a.ProductCode,p.Description,p.Size,p.Pack,l.Quantity,a.QuantityUnits,coalesce(l.UnitPrice,p.UnitPrice),p.StockUnits,l.RowNumber from RetailOrderDrafts d join RetailImportOrders o on o.Id=d.ImportOrderId join Clients c on c.Id=d.ClientId join RetailImportLines l on l.ImportOrderId=o.Id join RetailImportLineAllocations a on a.ImportLineId=l.Id join Products p on p.Code=a.ProductCode where d.Id=@id and d.Status='Open' and (@admin=1 or d.CreatedBy=@u) order by l.RowNumber,a.Id",c);Add(q,"@id",id);Add(q,"@admin",h.User.IsInRole("Admin"));Add(q,"@u",UserId(h));await using var r=await q.ExecuteReaderAsync();object? header=null;var source=new List<DraftLineRow>();while(await r.ReadAsync()){header??=new{id=r.GetInt64(0),client=new{id=r.GetInt32(1),code=r.GetString(2),name=r.GetString(3),ruc=r.GetString(4),fiscalAddress=r.GetString(5),deliveryAddress=r.GetString(6),paymentTerms=r.GetString(7)},sellerCode=r.GetString(8),externalOrderNumber=r.GetString(9),retailer=r.GetString(10)};source.Add(new(r.GetInt64(11),r.GetString(12),r.GetString(13),r.GetString(14),Math.Max(1,r.GetInt32(15)),r.GetDecimal(16),r.GetDecimal(17),r.GetDecimal(18),r.GetDecimal(19),r.GetInt32(20)));}if(header is null)return Results.NotFound();var expanded=new List<(DraftLineRow Row,decimal Requested)>();foreach(var groupRows in source.GroupBy(x=>x.SourceLineId)){var requested=groupRows.First().SourceRequested;var assigned=groupRows.Sum(x=>x.Allocated);var shortage=Math.Max(0,requested-assigned);var rows=groupRows.ToList();for(var index=0;index<rows.Count;index++)expanded.Add((rows[index],rows[index].Allocated+(index==rows.Count-1?shortage:0)));}var lines=expanded.GroupBy(x=>x.Row.ProductCode,StringComparer.OrdinalIgnoreCase).Select(g=>{var first=g.First().Row;var allocated=g.Sum(x=>x.Row.Allocated);var requested=g.Sum(x=>x.Requested);var price=allocated>0?g.Sum(x=>x.Row.Price*x.Row.Allocated)/allocated:first.Price;return new{code=first.ProductCode,description=first.Description,size=first.Size,pack=first.Pack,boxes=(int)(allocated/first.Pack),units=(int)(allocated%first.Pack),price,stockUnits=first.Stock,requestedUnits=requested};}).ToList();return Results.Ok(new{header,lines});
-        });
+            await LoadDraft(connectionString,id,h) is { } draft ? Results.Ok(draft) : Results.NotFound());
 
-        group.MapPost("/drafts/{id:long}/converted",async(long id,ConvertedDraftInput x,HttpContext h)=>
-        {
-            await using var c=await Open(connectionString);await using var q=new SqlCommand(@"update d set Status='Converted',ConvertedOrderId=@order,ConvertedAt=sysutcdatetime() from RetailOrderDrafts d where d.Id=@id and d.Status='Open' and (@admin=1 or d.CreatedBy=@u) and exists(select 1 from Orders o where o.Id=@order);if @@rowcount=0 throw 51000,'No se pudo vincular el borrador con la orden emitida.',1",c);Add(q,"@id",id);Add(q,"@order",x.OrderId);Add(q,"@admin",h.User.IsInRole("Admin"));Add(q,"@u",UserId(h));await q.ExecuteNonQueryAsync();return Results.NoContent();
-        });
 
         return app;
     }
@@ -376,8 +485,8 @@ public static class RetailOrderImportModule
         var ext=Path.GetExtension(file.FileName).ToLowerInvariant();if(ext is not(".xls" or ".xlsx"))throw new InvalidOperationException("Solo se permiten archivos .xls y .xlsx.");if(file.Length==0||file.Length>25*1024*1024)throw new InvalidOperationException("El archivo está vacío o supera 25 MB.");
         byte[] bytes;await using(var input=file.OpenReadStream()){using var mem=new MemoryStream();await input.CopyToAsync(mem);bytes=mem.ToArray();}var sheets=ReadWorkbook(new FormFile(new MemoryStream(bytes),0,bytes.Length,"file",file.FileName));
         await using var c=await Open(cs);var formats=await LoadFormats(c);var detected=Detect(sheets,formats,forcedFormatId);if(detected.Count==0)throw new InvalidOperationException(forcedFormatId.HasValue?"El formato seleccionado no contiene los campos mínimos para este archivo.":"No se reconoció un formato activo. Selecciona uno manualmente o configúralo en Parámetros > Retail.");
-        var hash=Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();await using var tx=await c.BeginTransactionAsync(IsolationLevel.Serializable);long importId;
-        await using(var q=new SqlCommand("insert RetailImports(FileName,ContentType,FileHash,FileContent,Status,UploadedBy) output inserted.Id values(@n,@ct,@h,@b,'Detected',@u)",c,(SqlTransaction)tx)){Add(q,"@n",Path.GetFileName(file.FileName));Add(q,"@ct",file.ContentType??"application/octet-stream");Add(q,"@h",hash);q.Parameters.Add("@b",SqlDbType.VarBinary,-1).Value=bytes;Add(q,"@u",userId);importId=Convert.ToInt64(await q.ExecuteScalarAsync());}
+        var hash=Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();await using var tx=await c.BeginTransactionAsync(IsolationLevel.Serializable);long importId;DateTime createdAt;
+        await using(var q=new SqlCommand("insert RetailImports(FileName,ContentType,FileHash,FileContent,Status,UploadedBy) output inserted.Id,inserted.CreatedAt values(@n,@ct,@h,@b,'Detected',@u)",c,(SqlTransaction)tx)){Add(q,"@n",Path.GetFileName(file.FileName));Add(q,"@ct",file.ContentType??"application/octet-stream");Add(q,"@h",hash);q.Parameters.Add("@b",SqlDbType.VarBinary,-1).Value=bytes;Add(q,"@u",userId);await using var inserted=await q.ExecuteReaderAsync();await inserted.ReadAsync();importId=inserted.GetInt64(0);createdAt=DateTime.SpecifyKind(inserted.GetDateTime(1),DateTimeKind.Utc);}
         var orderCount=0;var pending=0;var duplicate=0;var cumulativeDemand=new Dictionary<string,decimal>(StringComparer.OrdinalIgnoreCase);
         foreach(var block in detected)
         {
@@ -394,7 +503,7 @@ public static class RetailOrderImportModule
                 orderCount++;pending+=order.Lines.Count(x=>x.MatchStatus!="Matched");if(status=="Duplicate")duplicate++;
             }
         }
-        var final=orderCount==0?"Failed":pending>0?"Blocked":"Detected";await using(var q=new SqlCommand("update RetailImports set Status=@s,SummaryJson=@j where Id=@id",c,(SqlTransaction)tx)){Add(q,"@s",final);Add(q,"@j",JsonSerializer.Serialize(new{orders=orderCount,pending,duplicates=duplicate}));Add(q,"@id",importId);await q.ExecuteNonQueryAsync();}await tx.CommitAsync();return new{importId,file=file.FileName,status=final,orders=orderCount,pending,duplicates=duplicate};
+        var final=orderCount==0?"Failed":pending>0?"Blocked":"Detected";await using(var q=new SqlCommand("update RetailImports set Status=@s,SummaryJson=@j where Id=@id",c,(SqlTransaction)tx)){Add(q,"@s",final);Add(q,"@j",JsonSerializer.Serialize(new{orders=orderCount,pending,duplicates=duplicate}));Add(q,"@id",importId);await q.ExecuteNonQueryAsync();}await tx.CommitAsync();return new{importId,file=file.FileName,status=final,orders=orderCount,pending,duplicates=duplicate,fileBytes=bytes.Length,createdAt};
     }
 
     static async Task MatchLine(SqlConnection c,SqlTransaction? tx,Format format,Line line)
@@ -531,6 +640,82 @@ public static class RetailOrderImportModule
                 select 1 from Sellers direct where direct.Code={client}.SellerCode and direct.Active=1 and direct.Code={code})))
         """;
 
+    internal static async Task<RetailDraft?> LoadDraft(string connectionString,long id,HttpContext h)
+    {
+            await using var c=await Open(connectionString);await using var q=new SqlCommand(@"select d.Id,d.ClientId,c.Code,c.Name,c.Ruc,c.FiscalAddress,d.DeliveryAddress,c.PaymentTerms,d.SellerCode,o.ExternalOrderNumber,o.Retailer,l.Id,a.ProductCode,p.Description,p.Size,p.Pack,l.Quantity,a.QuantityUnits,coalesce(l.UnitPrice,p.UnitPrice),p.StockUnits,l.RowNumber from RetailOrderDrafts d join RetailImportOrders o on o.Id=d.ImportOrderId join Clients c on c.Id=d.ClientId join RetailImportLines l on l.ImportOrderId=o.Id join RetailImportLineAllocations a on a.ImportLineId=l.Id join Products p on p.Code=a.ProductCode where d.Id=@id and d.Status='Open' and (@admin=1 or d.CreatedBy=@u) order by l.RowNumber,a.Id",c);Add(q,"@id",id);Add(q,"@admin",h.User.IsInRole("Admin"));Add(q,"@u",UserId(h));await using var r=await q.ExecuteReaderAsync();RetailDraftHeader? header=null;var source=new List<DraftLineRow>();while(await r.ReadAsync()){header??=new(r.GetInt64(0),new(r.GetInt32(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetString(5),r.GetString(6),r.GetString(7)),r.GetString(8),r.GetString(9),r.GetString(10));source.Add(new(r.GetInt64(11),r.GetString(12),r.GetString(13),r.GetString(14),Math.Max(1,r.GetInt32(15)),r.GetDecimal(16),r.GetDecimal(17),r.GetDecimal(18),r.GetDecimal(19),r.GetInt32(20)));}if(header is null)return null;var expanded=new List<(DraftLineRow Row,decimal Requested)>();foreach(var groupRows in source.GroupBy(x=>x.SourceLineId)){var requested=groupRows.First().SourceRequested;var assigned=groupRows.Sum(x=>x.Allocated);var shortage=Math.Max(0,requested-assigned);var rows=groupRows.ToList();for(var index=0;index<rows.Count;index++)expanded.Add((rows[index],rows[index].Allocated+(index==rows.Count-1?shortage:0)));}var lines=expanded.GroupBy(x=>x.Row.ProductCode,StringComparer.OrdinalIgnoreCase).Select(g=>{var first=g.First().Row;var allocated=g.Sum(x=>x.Row.Allocated);var requested=g.Sum(x=>x.Requested);var price=allocated>0?g.Sum(x=>x.Row.Price*x.Row.Allocated)/allocated:first.Price;return new RetailDraftLine(first.ProductCode,first.Description,first.Size,first.Pack,(int)(allocated/first.Pack),(int)(allocated%first.Pack),price,first.Stock,requested);}).ToList();return new(header,lines);
+    }
+
+    internal static async Task RecordIssue(string connectionString,long id,HttpContext h,string state,string message)
+    {
+        await using var c=await Open(connectionString);
+        await using var q=new SqlCommand("update RetailOrderDrafts set IssueState=@state,IssueMessage=@message where Id=@id and Status='Open' and (@admin=1 or CreatedBy=@u)",c);
+        Add(q,"@state",state);Add(q,"@message",message.Length>500?message[..500]:message);
+        Add(q,"@id",id);Add(q,"@admin",h.User.IsInRole("Admin"));Add(q,"@u",UserId(h));
+        await q.ExecuteNonQueryAsync();
+    }
+
+    // Legacy evidence is read-only. Never create a link from a timestamp match.
+    const string DemandEvidenceSql="""
+        select u.Id,u.ProductCode,u.ProductDescription,u.RequestedQuantity,u.IssuedQuantity,u.UnmetQuantity,u.AvailableStock
+        from UnmetDemand u
+        where u.Status='Active' and (u.RetailDraftId=draft.Id or (
+            draft.StockConfirmedAt is null and u.RetailDraftId is null and u.OrderId is null
+            and u.ClientId=draft.ClientId and u.SellerId=draft.CreatedBy and u.SellerCode=draft.SellerCode
+            and u.CreatedAt=convert(datetime2(0),draft.ConvertedAt) and u.IssuedQuantity=0 and u.AvailableStock=0
+            and exists(select 1 from RetailImportLines candidate
+                join RetailImportLineAllocations allocation on allocation.ImportLineId=candidate.Id
+                where candidate.ImportOrderId=draft.ImportOrderId and allocation.ProductCode=u.ProductCode)
+            and not exists(select 1 from RetailOrderDrafts other where other.Id<>draft.Id
+                and other.CompletedWithoutOrder=1 and other.ClientId=draft.ClientId and other.CreatedBy=draft.CreatedBy
+                and other.SellerCode=draft.SellerCode and convert(datetime2(0),other.ConvertedAt)=u.CreatedAt)))
+        """;
+
+    static string TrackingSql(string user)=>$"""
+        outer apply (
+            select top(1) d.*
+            from RetailImportOrders source
+            join RetailOrderDrafts d on d.ImportOrderId=source.Id
+            left join Orders linked on linked.Id=d.ConvertedOrderId
+            where (source.Id=o.Id or d.Id=o.DraftId or
+                (source.FormatId=o.FormatId and source.ExternalOrderNumber=o.ExternalOrderNumber
+                 and source.ExternalClient=o.ExternalClient and source.ExternalDestinationCode=o.ExternalDestinationCode))
+              and (d.Status='Open' or d.CompletedWithoutOrder=1
+                   or (linked.Id is not null and (linked.Status<>'Annulled' or source.Id=o.Id)))
+            order by case when linked.Status<>'Annulled' then 0 when d.CompletedWithoutOrder=1 then 1
+                          when d.Status='Open' then 2 else 3 end,
+                     case when source.Id=o.Id then 0 else 1 end,d.Id desc
+        ) draft
+        left join Orders actual on actual.Id=draft.ConvertedOrderId
+        {LocationLookupSql("o","m")}
+        outer apply (
+            select count(*) Total,count(case when l.MatchStatus='Matched' then 1 end) Matched,
+                count(case when l.MatchStatus<>'Matched' or assigned.Found is null then 1 end) Pending,
+                sum(l.Quantity*l.UnitPrice) Amount,sum(l.Quantity) Requested
+            from RetailImportLines l
+            outer apply (select top (1) 1 Found from RetailImportLineAllocations a where a.ImportLineId=l.Id) assigned
+            where l.ImportOrderId=o.Id
+        ) lines
+        cross apply (select convert(bit,case when m.Active=1 and exists(select 1 from Clients c
+            where c.Id=m.ClientId and {AllowedCodeSql("c","m.SellerCode")}) then 1 else 0 end) LocationMapped) setup
+        cross apply (select convert(bit,case when @admin=1 or
+            (draft.CreatedBy={user} and (actual.Id is null or actual.SellerId={user})) then 1 else 0 end) Accessible) tracked
+        outer apply (select sum(e.UnmetQuantity) Total from ({DemandEvidenceSql}) e
+            where draft.CompletedWithoutOrder=1) evidence
+        cross apply (select case
+            when actual.Id is not null then 'Issued'
+            when draft.CompletedWithoutOrder=1 and evidence.Total>0 and draft.StockConfirmedAt is not null then 'Demand'
+            when draft.CompletedWithoutOrder=1 and evidence.Total=(select sum(l.Quantity) from RetailImportLines l
+                where l.ImportOrderId=draft.ImportOrderId) and evidence.Total>0 then 'DemandLegacy'
+            when draft.CompletedWithoutOrder=1 then 'Audit'
+            when draft.Status='Open' and tracked.Accessible=0 then 'Review'
+            when draft.Status='Open' and draft.IssueState='Stock' then 'Review'
+            when draft.Status='Open' and draft.IssueState='Error' then 'Retry'
+            when draft.Status='Open' then 'Ready'
+            when o.Status='Duplicate' and draft.Id is null then 'Audit'
+            when o.Status='Ready' and setup.LocationMapped=1 and lines.Pending=0 and lines.Total>0 then 'Prepare'
+            else 'Review' end State) outcome
+        """;
+
     static string AllowedCodeSql(string client,string code)=>$"""
         (exists(select 1 from Sellers valid where valid.Active=1 and valid.Code={code}) and (
             {AssignedCodeSql(client,code)} or
@@ -599,5 +784,8 @@ public record LineAllocationInput(string ProductCode,decimal Boxes,decimal Units
 public record LocationMappingInput(int ClientId,string DeliveryAddress,string SellerCode);
 public record LocationEditInput(int FormatId,string ExternalClient,string DestinationCode,string Destination,int ClientId,string DeliveryAddress,string SellerCode,bool Active);
 public record CreateDraftsInput(long[] OrderIds);
-public record ConvertedDraftInput(int OrderId);
+internal record RetailDraftClient(int Id,string Code,string Name,string Ruc,string FiscalAddress,string DeliveryAddress,string PaymentTerms);
+internal record RetailDraftHeader(long Id,RetailDraftClient Client,string SellerCode,string ExternalOrderNumber,string Retailer);
+internal record RetailDraftLine(string Code,string Description,string Size,int Pack,int Boxes,int Units,decimal Price,decimal StockUnits,decimal RequestedUnits);
+internal record RetailDraft(RetailDraftHeader Header,List<RetailDraftLine> Lines);
 internal record DraftLineRow(long SourceLineId,string ProductCode,string Description,string Size,int Pack,decimal SourceRequested,decimal Allocated,decimal Price,decimal Stock,int RowNumber);

@@ -66,7 +66,7 @@ export function OrderEditor({
     setClient(header.client);
     setSellerCode(header.sellerCode||"");
     setNotes(`Importado de ${header.retailer} · OC ${header.externalOrderNumber}`);
-    const importedLines=(initialData.lines||[]).map((x:any)=>({...x,rowId:`retail-${x.code}-${crypto.randomUUID()}`,stock:Number(x.stockUnits||0),stockUnits:Number(x.stockUnits||0),unitPrice:Number(x.price||0),price:Number(x.price||0),comment:""}));
+    const importedLines=(initialData.lines||[]).map((x:any)=>({...x,boxes:Math.floor(x.requestedUnits/x.pack),units:x.requestedUnits%x.pack,rowId:`retail-${x.code}-${crypto.randomUUID()}`,stock:Number(x.stockUnits||0),stockUnits:Number(x.stockUnits||0),unitPrice:Number(x.price||0),price:Number(x.price||0),comment:""}));
     setLines(importedLines);
     setOriginalRequested(Object.fromEntries(importedLines.filter((x:any)=>x.requestedUnits!=null).map((x:any)=>[x.code,Number(x.requestedUnits)])));
   },[initialData]);
@@ -124,6 +124,8 @@ export function OrderEditor({
       const created=await req("/orders", {
         method: "POST",
         body: JSON.stringify({
+          retailDraftId: initialData?.header?.id,
+          stockAdjustmentConfirmed: shortages.length>0&&confirmedSignature===signature,
           clientId: client!.id,
           clientName: client!.name,
           clientCode: client!.code,
@@ -146,7 +148,7 @@ export function OrderEditor({
           })}),
         }),
       });
-      showToast(lines.every(l=>lineUnits(l)===0)?"Demanda no atendida registrada; no se generó una orden vacía.":"Orden emitida y demanda no atendida registrada.","success");
+      showToast(lines.every(l=>lineUnits(l)===0)?"Demanda no atendida registrada; no se generó una orden vacía.":shortages.length?"Orden emitida y demanda no atendida registrada.":"Orden emitida correctamente.","success");
       saved(created);
     } catch (e: any) {
       setError(e.message);

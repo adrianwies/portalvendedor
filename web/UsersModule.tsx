@@ -4,6 +4,12 @@ import { HorizontalScroller } from "./HorizontalScroller";
 import "./users-module.css";
 import "./user-multicode.css";
 import { showToast } from "./Toast";
+import { CommercialMovementDialog } from "./CommercialMovementDialog";
+
+const portfolioPermissions=[
+  ["Read","Consultar carteras"],["Transfer","Preparar transferencias"],["Import","Leer distribuciones Excel"],
+  ["Confirm","Confirmar cambios"],["Reverse","Revertir operaciones"],
+];
 
 const api = async (path: string, init?: RequestInit) => {
   const r = await fetch("/api" + path, {
@@ -14,12 +20,32 @@ const api = async (path: string, init?: RequestInit) => {
   return r.json();
 };
 
-export function UsersModule() {
+export function UsersModule({openPortfolio}:{openPortfolio?:(sellerId:number)=>void}={}) {
   const [rows, setRows] = useState<any[]>([]);
   const [q, setQ] = useState("");
   const [editing, setEditing] = useState<any | null>(null);
   const [message, setMessage] = useState("");
+  const [retiring,setRetiring]=useState<{id:number;name:string;current:number;future:number}>();
+  const [keepPending,setKeepPending]=useState(false);
+  const [editingRights,setEditingRights]=useState<{id:number;name:string;rights:string[]}>();
+  const [accountBusy,setAccountBusy]=useState(false);
   const load = () => api("/users").then(setRows);
+  async function updateStatus(id:number,name:string,active:boolean,keep=false){
+    setAccountBusy(true);
+    try{
+      const response=await fetch("/api/workflow/users/"+id+"/status",{
+        method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({active,keepPending:keep}),
+      });
+      const data=await response.json();
+      if(data.code==="PortfolioPending"){
+        setKeepPending(false);setRetiring({id,name,current:data.current,future:data.future});return;
+      }
+      if(!response.ok)throw Error(data.message);
+      setRetiring(undefined);
+      showToast(active?"Cuenta activada.":"Cuenta desactivada.",active?"success":"warning");
+      await load();
+    }catch(e){showToast((e as Error).message,"error");}finally{setAccountBusy(false);}
+  }
   useEffect(() => {
     void load();
   }, []);
@@ -94,17 +120,14 @@ export function UsersModule() {
                 <td>
                   <div className="user-row-actions">
                     <button className="edit-row" onClick={() => setEditing(x)}>Editar</button>
+                    {x.role!=="Admin"&&<button className="edit-row" disabled={accountBusy} onClick={async()=>{
+                      try{setEditingRights({id:x.id,name:x.userName,rights:await api("/commercial-portfolio/access/"+x.id)});}catch{}
+                    }}>Cartera</button>}
                     {x.role !== "Admin" && (
                     <button
                       className="edit-row"
-                      onClick={async () => {
-                        await api(`/workflow/users/${x.id}/status`, {
-                          method: "PUT",
-                          body: JSON.stringify({ active: !x.active }),
-                        });
-                        showToast(x.active ? "Cuenta desactivada." : "Cuenta activada.",x.active?"warning":"success");
-                        load();
-                      }}
+                      disabled={accountBusy}
+                      onClick={()=>void updateStatus(x.id,x.userName,!x.active)}
                     >
                       {x.active ? "Desactivar" : "Activar"}
                     </button>
@@ -116,6 +139,26 @@ export function UsersModule() {
           </tbody>
         </table>
       </HorizontalScroller>
+      {retiring&&<CommercialMovementDialog title="Desactivar cuenta con cartera" period={retiring.name} close={()=>{if(!accountBusy)setRetiring(undefined)}} className="portfolio-dialog">
+        <div className="portfolio-dialog-body">
+          <p>{retiring.current} clientes vigentes · {retiring.future} clientes con asignaciones programadas.</p>
+          {retiring.future>0?<p>Revisa las asignaciones programadas antes de desactivar esta cuenta.</p>:
+            <label className="portfolio-confirm"><input type="checkbox" checked={keepPending} onChange={e=>setKeepPending(e.target.checked)}/>Confirmo que los clientes quedarán pendientes de reasignación.</label>}
+        </div>
+        <footer className="portfolio-dialog-footer"><span/>
+          {openPortfolio&&<button type="button" className="secondary" disabled={accountBusy} onClick={()=>openPortfolio(retiring.id)}>Redistribuir cartera</button>}
+          {retiring.future===0&&<button type="button" disabled={!keepPending||accountBusy} onClick={()=>void updateStatus(retiring.id,retiring.name,false,true)}>Desactivar cuenta</button>}
+        </footer>
+      </CommercialMovementDialog>}
+      {editingRights&&<CommercialMovementDialog title="Permisos de cartera" period={editingRights.name} close={()=>{if(!accountBusy)setEditingRights(undefined)}} className="portfolio-dialog">
+        <div className="portfolio-dialog-body">{portfolioPermissions.map(([key,label])=><label className="portfolio-confirm" key={key}>
+          <input type="checkbox" checked={editingRights.rights.includes(key)} disabled={accountBusy} onChange={e=>setEditingRights({...editingRights,rights:e.target.checked?[...editingRights.rights,key]:editingRights.rights.filter(right=>right!==key)})}/>{label}
+        </label>)}</div>
+        <footer className="portfolio-dialog-footer"><span/><button type="button" disabled={accountBusy} onClick={async()=>{
+          setAccountBusy(true);
+          try{await api("/commercial-portfolio/access/"+editingRights.id,{method:"PUT",body:JSON.stringify(editingRights.rights)});setEditingRights(undefined);showToast("Permisos de cartera actualizados.","success");}catch{}finally{setAccountBusy(false);}
+        }}>Guardar permisos</button></footer>
+      </CommercialMovementDialog>}
       {editing && (
         <UserForm
           user={editing.id ? editing : undefined}

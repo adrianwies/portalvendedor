@@ -138,22 +138,25 @@ END;
 GO
 CREATE OR ALTER FUNCTION dbo.fn_CommercialPortfolio(@asOf date)
 RETURNS TABLE AS RETURN
-SELECT c.Id ClientId,c.Code ClientCode,c.Name ClientName,
-    CASE WHEN latest.OperationId IS NOT NULL THEN latest.SellerUserId ELSE baseline.UserId END SellerUserId
-FROM dbo.Clients c
-OUTER APPLY (
-    SELECT TOP (1) d.OperationId,d.SellerUserId
+WITH effective AS (
+    SELECT d.ClientId,d.OperationId,d.SellerUserId,
+        ROW_NUMBER() OVER(PARTITION BY d.ClientId ORDER BY o.EffectiveDate DESC,o.Id DESC) Position
     FROM dbo.CommercialPortfolioChanges d
     JOIN dbo.CommercialPortfolioOperations o ON o.Id=d.OperationId
-    WHERE d.ClientId=c.Id AND o.EffectiveDate<=@asOf
-    ORDER BY o.EffectiveDate DESC,o.Id DESC
-) latest
-OUTER APPLY (
-    SELECT CASE WHEN COUNT(*)=1 THEN MIN(a.AssignedUserId) END UserId
+    WHERE o.EffectiveDate<=@asOf
+), baseline AS (
+    SELECT a.ClientCode,MIN(a.AssignedUserId) UserId
     FROM dbo.HistoricalClientSellerAssignments a
-    WHERE a.SourceYear=2025 AND a.ClientCode=c.Code AND a.MatchStatus='MATCHED'
-        AND a.AssignedUserId IS NOT NULL AND CONVERT(date,a.UpdatedAt)<=@asOf
-) baseline;
+    WHERE a.SourceYear=2025 AND a.MatchStatus='MATCHED'
+        AND a.AssignedUserId IS NOT NULL AND a.UpdatedAt<DATEADD(day,1,CONVERT(datetime2,@asOf))
+    GROUP BY a.ClientCode HAVING COUNT(*)=1
+)
+SELECT c.Id ClientId,c.Code ClientCode,c.Name ClientName,
+    CASE WHEN latest.OperationId IS NOT NULL THEN latest.SellerUserId ELSE baseline.UserId END SellerUserId,
+    latest.OperationId AssignmentOperationId
+FROM dbo.Clients c
+LEFT JOIN effective latest ON latest.ClientId=c.Id AND latest.Position=1
+LEFT JOIN baseline ON baseline.ClientCode=c.Code;
 GO
 
 CREATE OR ALTER TRIGGER dbo.tr_CommercialPortfolio_ProtectSeller
@@ -166,7 +169,9 @@ BEGIN
         SELECT 1 FROM deleted d JOIN inserted i ON i.Id=d.Id
         WHERE d.Role='Seller' AND d.Active=1 AND (i.Active=0 OR i.Role<>'Seller')
         AND (
-          EXISTS(SELECT 1 FROM dbo.fn_CommercialPortfolio(@today) p WHERE p.SellerUserId=i.Id)
+          (EXISTS(SELECT 1 FROM dbo.fn_CommercialPortfolio(@today) p WHERE p.SellerUserId=i.Id)
+           AND NOT(i.Active=0 AND i.Role='Seller'
+              AND ISNULL(TRY_CONVERT(int,SESSION_CONTEXT(N'Airy.PortfolioKeepPendingUser')),0)=i.Id))
           OR EXISTS(SELECT 1 FROM dbo.CommercialPortfolioChanges x
                     JOIN dbo.CommercialPortfolioOperations o ON o.Id=x.OperationId
                     WHERE x.SellerUserId=i.Id AND o.EffectiveDate>@today)

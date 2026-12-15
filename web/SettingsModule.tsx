@@ -236,8 +236,15 @@ export function SettingsModule({
     [confirmActions, setConfirmActions] = useState(
       () => localStorage.getItem("lc.confirmActions") !== "false",
     ),
-    [section, setSection] = useState<SettingsSection | null>(null),
+    [portfolioSeller] = useState(()=>Number(sessionStorage.getItem("airy.portfolio.seller"))||undefined),
+    [portfolioAccess, setPortfolioAccess] = useState(user.role==="Admin"),
+    [section, setSection] = useState<SettingsSection | null>(()=>sessionStorage.getItem("airy.portfolio.seller")?"portfolio":null),
     [settingsQuery, setSettingsQuery] = useState("");
+  useEffect(()=>{
+    sessionStorage.removeItem("airy.portfolio.seller");
+    fetch("/api/commercial-portfolio/access").then(response=>response.ok?response.json():null)
+      .then(result=>{if(result)setPortfolioAccess(result.read)}).catch(()=>{});
+  },[user.role]);
   const load = async () => {
     try {
       const [p, d] = await Promise.all([
@@ -373,6 +380,7 @@ export function SettingsModule({
           setQuery={setSettingsQuery}
           open={setSection}
           user={user}
+          portfolioAccess={portfolioAccess}
           navigate={navigate}
         />
       ) : (
@@ -386,7 +394,7 @@ export function SettingsModule({
                 <SettingsIcon name="CF" />
                 <b>Configuración</b>
               </div>
-              {settingsSections.filter((item) => item.id !== "preferences" && (!["maintenance","portfolio","historical-sales","tracking-layout"].includes(item.id) || user.role === "Admin")).map((item) => (
+              {settingsSections.filter((item) => item.id !== "preferences" && (item.id==="portfolio"?portfolioAccess:(!["maintenance","historical-sales","tracking-layout"].includes(item.id) || user.role === "Admin"))).map((item) => (
                 <button
                   key={item.id}
                   className={section === item.id ? "active" : ""}
@@ -684,7 +692,7 @@ export function SettingsModule({
               )}
               {section === "historical-sales" && user.role === "Admin" && <CommercialHistoricalSettings />}
               {section === "tracking-layout" && user.role === "Admin" && <CommercialTrackingLayout />}
-              {section === "portfolio" && user.role === "Admin" && <CommercialPortfolio />}
+              {section === "portfolio" && portfolioAccess && <CommercialPortfolio initialSeller={portfolioSeller}/>}
               {section === "maintenance" && (
                 <BackupMaintenance />
               )}
@@ -931,17 +939,19 @@ function SettingsHome({
   setQuery,
   open,
   user,
+  portfolioAccess,
   navigate,
 }: {
   query: string;
   setQuery: (value: string) => void;
   open: (section: SettingsSection) => void;
   user:any;
+  portfolioAccess:boolean;
   navigate:(view:string)=>void;
 }) {
   const normalized = query.trim().toLocaleLowerCase("es");
   const userCard={id:"users",icon:"US",title:"Usuarios y permisos",description:"Gestiona usuarios, roles y accesos de la aplicación.",tone:"violet"};
-  const visibleSections = settingsSections.filter((item) => item.id !== "privacy" && item.id !== "preferences" && (!["maintenance","portfolio","historical-sales","tracking-layout"].includes(item.id) || user.role === "Admin"));
+  const visibleSections = settingsSections.filter((item) => item.id !== "privacy" && item.id !== "preferences" && (item.id==="portfolio"?portfolioAccess:(!["maintenance","historical-sales","tracking-layout"].includes(item.id) || user.role === "Admin")));
   const cards: any[] = [
     visibleSections[0],
     ...(user.role === "Admin" ? [userCard] : []),

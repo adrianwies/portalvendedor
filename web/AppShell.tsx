@@ -304,7 +304,7 @@ export function AppShell() {
         ) : view === "sellers" ? (
           <SellersModule />
         ) : view === "users" ? (
-          <UsersModule />
+          <UsersModule openPortfolio={sellerId=>{sessionStorage.setItem("airy.portfolio.seller",String(sellerId));navigateTo("settings")}}/>
         ) : view === "stock" ? (
           <StockModule role={user.role} />
         ) : view === "unmet-demand" ? (

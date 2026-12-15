@@ -10,7 +10,7 @@ import "./order-history.css";
 import "./order-approvals.css";
 import "./order-review.css";
 import { OrderEditor as OrderModal } from "./OrderEditor";
-import { RetailOrderImport } from "./RetailOrderImport";
+import { RetailOrderImport, retailBatchKey } from "./RetailOrderImport";
 import { showToast } from "./Toast";
 import { printProfessionalOrder, saveProfessionalOrderPdf } from "./OrderDocument";
 
@@ -177,8 +177,10 @@ export function OrdersModule({ user = { role: "Seller" } }: { user?: any }) {
   const [orders, setOrders] = useState<Order[]>([]),
     [query, setQuery] = useState(""),
     [open, setOpen] = useState(false),
-    [retailImportOpen, setRetailImportOpen] = useState(false),
+    [retailHistoryOpen,setRetailHistoryOpen]=useState(false),
+    [retailImportOpen, setRetailImportOpen] = useState(()=>Boolean(localStorage.getItem(retailBatchKey(user)))),
     [retailDraft, setRetailDraft] = useState<any>(),
+    [retailRevision,setRetailRevision]=useState(0),
     [users, setUsers] = useState<any[]>([]),
     [userFilter, setUserFilter] = useState(""),
     [statusFilter, setStatusFilter] = useState(""),
@@ -272,7 +274,8 @@ export function OrdersModule({ user = { role: "Seller" } }: { user?: any }) {
   const showTracking=(order:Order)=>{setExpanded(order.id);window.setTimeout(()=>document.getElementById(`tracking-${order.id}`)?.scrollIntoView({behavior:"smooth",block:"nearest"}),50)};
   const openHistory=async(order:Order)=>setHistoryTarget(await request(`/workflow/orders/${order.id}`));
   return (
-    <section className="module-page orders-page">
+    <section className={"module-page orders-page"+(retailHistoryOpen?" showing-retail-history":"")}>
+      {!retailHistoryOpen&&<>
       <div className="module-intro">
         <div>
           <div className="eyebrow">VENTAS</div>
@@ -405,6 +408,7 @@ export function OrdersModule({ user = { role: "Seller" } }: { user?: any }) {
         </HorizontalScroller>
       </div>
       {(user.role==="Admin"||user.role==="Seller")&&<HistoricalDocuments/>}
+      </>}
       {detail&&!(user.role==="Billing"&&detail.correction)&&<DynamicOrderReview detail={detail} close={()=>setDetail(undefined)} decide={user.role==="Approver"&&detail.status==="Pending"&&!detail.currentUserDecision?async decision=>{if(decision==="Rejected"){setRejectTarget(detail.id);return}await decide(detail.id,decision);setDetail(undefined)}:undefined}/>}
       {detail&&(user.role==="Seller"||user.role==="Admin")&&detail.correction&&<CorrectionDecisionDialog detail={detail} close={()=>setDetail(undefined)} save={(decision,reason)=>decideCorrection(detail.id,decision,reason)}/>}
       {detail&&commercialEdit&&(user.role==="Seller"?<SellerEditDialog detail={detail} close={()=>setCommercialEdit(false)} save={saveSellerOrder}/>:<CommercialEditDialog detail={detail} close={()=>setCommercialEdit(false)} save={saveCommercialItems}/>)}
@@ -418,7 +422,7 @@ export function OrdersModule({ user = { role: "Seller" } }: { user?: any }) {
           initialData={retailDraft}
           close={() => setOpen(false)}
           saved={async (created) => {
-            if(retailDraft?.header?.id&&created?.id)await request(`/retail-import/drafts/${retailDraft.header.id}/converted`,{method:"POST",body:JSON.stringify({orderId:created.id})});
+            if(retailDraft)setRetailRevision(value=>value+1);
             setOpen(false);
             setRetailDraft(undefined);
             showToast("Pedido emitido correctamente.","success");
@@ -426,7 +430,7 @@ export function OrdersModule({ user = { role: "Seller" } }: { user?: any }) {
           }}
         />
       )}
-      {retailImportOpen&&<RetailOrderImport user={user} close={()=>setRetailImportOpen(false)} onOpenDraft={async id=>{const draft=await request(`/retail-import/drafts/${id}`);setRetailDraft(draft);setRetailImportOpen(false);setOpen(true)}}/>}
+      {retailImportOpen&&<div hidden={open||!!detail}><RetailOrderImport user={user} onHistoryChange={setRetailHistoryOpen} revision={retailRevision} close={()=>setRetailImportOpen(false)} onIssued={()=>void load()} onOpenOrder={async id=>setDetail(await request(`/workflow/orders/${id}`))} onOpenDraft={async id=>{const draft=await request(`/retail-import/drafts/${id}`);setRetailDraft(draft);setOpen(true)}}/></div>}
     </section>
   );
 }

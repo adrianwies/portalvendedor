@@ -46,19 +46,24 @@ WITH links AS (
     SELECT SellerCode,MIN(UserId) UserId FROM dbo.UserSellerCodes
     GROUP BY SellerCode HAVING COUNT(DISTINCT UserId)=1
 ), portfolio AS (
-    SELECT p.ClientCode,CASE WHEN a.ClientId IS NULL THEN p.SellerUserId ELSE a.SellerUserId END SellerUserId
+    SELECT p.ClientId,p.ClientCode,CASE WHEN a.ClientId IS NULL THEN p.SellerUserId ELSE a.SellerUserId END SellerUserId,
+        CASE WHEN a.ClientId IS NOT NULL OR p.AssignmentOperationId IS NOT NULL THEN 1 ELSE 0 END HasAssignment
     FROM dbo.fn_CommercialPortfolio(@asOf) p
-    LEFT JOIN OPENJSON(@changes) WITH(ClientId int '$.clientId',SellerUserId int '$.sellerUserId') a ON a.ClientId=p.ClientId
+    LEFT JOIN OPENJSON(@changes) WITH(ClientId int '$.clientId',SellerUserId int '$.sellerUserId') a
+        ON @changes<>N'[]' AND a.ClientId=p.ClientId
 )
 SELECT h.SourceDataset,h.SourceRow,h.SaleAtLocal,h.InvoiceNumber,h.ClientCode,h.ClientName,
     h.ProductCode,h.ProductDescription,h.SellerCode OriginalSellerCode,h.SellerDescription OriginalSellerName,
     h.AmountPEN Amount, area.Category, l.UserId OriginalUserId,
-    CASE WHEN area.Category='LICORES' AND channel.Code IS NULL AND @original=0
-        AND h.SourceDataset<>'AIRY_HIST_2026_VN_20261210' AND fixed.ColumnKey IS NULL THEN selected.UserId END PortfolioUserId,
+    CASE WHEN area.Category='LICORES' AND ISNULL(channel.Code,'') NOT IN ('OFICINA','AUTOSERVICIOS') AND @original=0
+        AND (p.HasAssignment=1 OR h.SourceDataset<>'AIRY_HIST_2026_VN_20261210' AND fixed.ColumnKey IS NULL)
+        AND ISNULL(fixed.ColumnKey,'') NOT IN ('BRAND:OFICINA','BRAND:AUTOSERVICIOS') THEN selected.UserId END PortfolioUserId,
     CASE
         WHEN channel.Code='OFICINA' OR area.Category='OFICINA' OR fixed.ColumnKey='BRAND:OFICINA' THEN 'BRAND:OFICINA'
         WHEN area.Category IN ('ALIMENTOS','LIMPIEZA') THEN CONCAT('BRAND:',area.Category)
         WHEN channel.Code='AUTOSERVICIOS' THEN 'BRAND:AUTOSERVICIOS'
+        WHEN transfer.Eligible=1 AND p.HasAssignment=1
+            THEN CASE WHEN p.SellerUserId IS NULL THEN 'UNASSIGNED' ELSE CONCAT('USER:',p.SellerUserId) END
         WHEN fixed.ColumnKey IS NOT NULL THEN fixed.ColumnKey
         WHEN area.Category='OTROS' OR channel.Code='OTROS' THEN 'BRAND:OTROS'
         WHEN area.Category<>'LICORES' THEN 'UNCLASSIFIED'
@@ -66,7 +71,8 @@ SELECT h.SourceDataset,h.SourceRow,h.SaleAtLocal,h.InvoiceNumber,h.ClientCode,h.
         WHEN @original=0 AND g.SellerUserId IS NOT NULL THEN CONCAT('USER:',g.SellerUserId)
         WHEN l.UserId IS NOT NULL AND (@original=1 OR ISNULL(gc.IsExplicit,0)=0) THEN CONCAT('USER:',l.UserId)
         ELSE 'UNASSIGNED'
-    END ColumnKey
+    END ColumnKey,
+    p.ClientId PortfolioClientId, transfer.Eligible PortfolioTransferEligible
 FROM dbo.vw_CommercialEffectiveHistorical h
 LEFT JOIN links l ON l.SellerCode=h.SellerCode
 LEFT JOIN dbo.CommercialHistoricalBatchAttribution ba ON ba.SourceDataset=h.SourceDataset AND ba.SourceRow=h.SourceRow
@@ -91,15 +97,12 @@ END)) channel(Code)
 -- A saved code override takes precedence in the live view; original attribution retains the batch decisions.
 CROSS APPLY (VALUES(CASE WHEN (ISNULL(gc.IsExplicit,0)=0 OR @original=1)
     AND (ba.ApplyFixedInOriginal=1 OR @original=0) THEN ba.FixedColumnKey END)) fixed(ColumnKey)
-OUTER APPLY (
-    SELECT TOP(1) 1 HasExplicitAssignment
-    FROM dbo.Clients c JOIN dbo.CommercialPortfolioChanges d ON d.ClientId=c.Id
-    JOIN dbo.CommercialPortfolioOperations o ON o.Id=d.OperationId
-    WHERE ba.PortfolioUserId IS NOT NULL AND c.Code=h.ClientCode AND o.EffectiveDate<=@asOf
-) explicitAssignment
-CROSS APPLY (VALUES(CASE WHEN explicitAssignment.HasExplicitAssignment IS NULL AND NOT EXISTS(
-    SELECT 1 FROM OPENJSON(@changes) WITH(ClientId int '$.clientId') q JOIN dbo.Clients c ON c.Id=q.ClientId WHERE c.Code=h.ClientCode
-) THEN COALESCE(ba.PortfolioUserId,p.SellerUserId) ELSE p.SellerUserId END)) selected(UserId)
+CROSS APPLY (VALUES(CASE WHEN p.HasAssignment=1 THEN p.SellerUserId
+    ELSE COALESCE(ba.PortfolioUserId,p.SellerUserId) END)) selected(UserId)
+CROSS APPLY (VALUES(CONVERT(bit,CASE WHEN @original=0 AND area.Category='LICORES'
+    AND ISNULL(channel.Code,'') NOT IN ('OFICINA','AUTOSERVICIOS')
+    AND ISNULL(fixed.ColumnKey,'') NOT IN ('BRAND:OFICINA','BRAND:AUTOSERVICIOS')
+    THEN 1 ELSE 0 END))) transfer(Eligible)
 WHERE h.SaleAtLocal>=@from AND h.SaleAtLocal<@until;
 GO
 

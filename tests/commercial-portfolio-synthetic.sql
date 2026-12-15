@@ -72,6 +72,16 @@ BEGIN TRY
             (16,'BRAND:ALIMENTOS','ALIMENTOS'),(17,'BRAND:ALIMENTOS','ALIMENTOS'),(18,'BRAND:LIMPIEZA','LIMPIEZA')
         ) expected(SourceRow,ColumnKey,Category)
     ) THROW 51013,'Prioridad comercial incorrecta',1;
+    DECLARE @transferProjection nvarchar(max)=(SELECT @c1 clientId,CAST(NULL AS int) sellerUserId FOR JSON PATH,INCLUDE_NULL_VALUES);
+    IF EXISTS (
+        SELECT SourceRow,Amount,
+            CASE WHEN PortfolioClientId=@c1 AND PortfolioTransferEligible=1 THEN 'UNASSIGNED' ELSE ColumnKey END
+        FROM #actual
+        EXCEPT
+        SELECT SourceRow,Amount,ColumnKey
+        FROM dbo.fn_CommercialHistorical('20881101','20881201','20250101',0,@transferProjection)
+        WHERE SourceDataset=@dataset
+    ) THROW 51018,'La proyección por conjunto no coincide con la simulación histórica',1;
     IF NOT EXISTS (
         SELECT 1 FROM CommercialPortfolioOperations o JOIN CommercialPortfolioChanges d ON d.OperationId=o.Id
         WHERE o.Id=@changed AND o.ActorUserId=@a AND o.RecordedAt IS NOT NULL
@@ -107,6 +117,27 @@ BEGIN TRY
         THROW 51012,'La revisión no preservó el movimiento original',1;
     UPDATE Users SET Active=0 WHERE Id=@new;
     IF EXISTS(SELECT 1 FROM Users WHERE Id=@new AND Active=1) THROW 51009,'La cuenta sin cartera no se pudo desactivar',1;
+    DECLARE @legacyDataset varchar(80)='AIRY_HIST_2026_VN_20261210';
+    DECLARE @legacyRow int=2147483600;
+    INSERT HistoricalSalesLines(SourceDataset,SourceRow,SourceYear,SourceMonth,FamilyCode,FamilyName,BrandGroup,CategoryGroup,
+        ProductCode,ProductDescription,SellerCode,SellerDescription,GlobalSeller,ClientCode,ClientName,InvoiceNumber,
+        Quantity,NetSales,AmountPEN,Margin,SaleAtLocal,ReasonCode,ReasonDescription,Uom,PackFactor,Boxes,Units,
+        Cost,WarehouseCode,SourceStockBoxes,SourceStockUnits,SoldUnits,TimeEstimated)
+    SELECT @legacyDataset,@legacyRow,2088,11,'','','','LICORES','TEST','Prueba legado',@oldCode,'Original','',
+        c.Code,c.Name,@movement,1,100,100,0,'2088-11-30T12:00:00','','','UN',1,0,1,0,'',0,0,1,1
+    FROM Clients c WHERE c.Id=@c1;
+    INSERT CommercialHistoricalBatchAttribution(SourceDataset,SourceRow,FixedColumnKey,ApplyFixedInOriginal)
+        VALUES(@legacyDataset,@legacyRow,'BRAND:OTROS',1);
+    IF NOT EXISTS(SELECT 1 FROM dbo.fn_CommercialHistorical('20881101','20881201','20250101',0,N'[]')
+        WHERE SourceDataset=@legacyDataset AND SourceRow=@legacyRow AND ColumnKey=CONCAT('USER:',@b) AND Amount=100)
+        THROW 51015,'La cartera explícita debe redistribuir también los licores del lote legado',1;
+    IF NOT EXISTS(SELECT 1 FROM dbo.fn_CommercialHistorical('20881101','20881201','20250101',1,N'[]')
+        WHERE SourceDataset=@legacyDataset AND SourceRow=@legacyRow AND ColumnKey='BRAND:OTROS' AND Amount=100)
+        THROW 51016,'Se alteró la atribución original del lote legado',1;
+    DECLARE @simulation nvarchar(max)=CONCAT('[{"clientId":',@c1,',"sellerUserId":null}]');
+    IF NOT EXISTS(SELECT 1 FROM dbo.fn_CommercialHistorical('20881101','20881201','20250101',0,@simulation)
+        WHERE SourceDataset=@legacyDataset AND SourceRow=@legacyRow AND ColumnKey='UNASSIGNED' AND Amount=100)
+        THROW 51017,'Quitar el responsable no debe volver a asignar el código original',1;
     ROLLBACK;
     PRINT 'OK: conservation, commercial categories, transfers, as-of, reversals and immutable closing fixture.';
 END TRY
