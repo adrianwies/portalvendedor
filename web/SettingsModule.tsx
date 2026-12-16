@@ -172,7 +172,7 @@ const settingsSections: {
     id: "portfolio",
     icon: "PA",
     title: "Distribución de clientes",
-    description: "Carteras, transferencias e historial comercial.",
+    description: "Asigna o transfiere clientes entre vendedores.",
     tone: "violet",
   },
   {

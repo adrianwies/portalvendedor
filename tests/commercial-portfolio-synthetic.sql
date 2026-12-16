@@ -138,6 +138,83 @@ BEGIN TRY
     IF NOT EXISTS(SELECT 1 FROM dbo.fn_CommercialHistorical('20881101','20881201','20250101',0,@simulation)
         WHERE SourceDataset=@legacyDataset AND SourceRow=@legacyRow AND ColumnKey='UNASSIGNED' AND Amount=100)
         THROW 51017,'Quitar el responsable no debe volver a asignar el código original',1;
+
+    -- Marisol, Manuel and Ronald are simulated by @a, @b and @new.
+    DECLARE @acrossYears varchar(80)=CONCAT(@dataset,'_YEARS'),@recordedName nvarchar(100)=(SELECT UserName FROM Users WHERE Id=@a);
+    INSERT HistoricalSalesLines(SourceDataset,SourceRow,SourceYear,SourceMonth,FamilyCode,FamilyName,BrandGroup,CategoryGroup,
+        ProductCode,ProductDescription,SellerCode,SellerDescription,GlobalSeller,ClientCode,ClientName,InvoiceNumber,
+        Quantity,NetSales,AmountPEN,Margin,SaleAtLocal,ReasonCode,ReasonDescription,Uom,PackFactor,Boxes,Units,
+        Cost,WarehouseCode,SourceStockBoxes,SourceStockUnits,SoldUnits,TimeEstimated)
+    SELECT @acrossYears,v.RowId,YEAR(v.SaleDate),MONTH(v.SaleDate),'','','','LICORES','TEST','Prueba',
+        @oldCode,@recordedName,'',c.Code,c.Name,CONCAT(@acrossYears,'-',v.RowId),1,v.Amount,v.Amount,0,v.SaleDate,'','','UN',1,0,1,0,'',0,0,1,1
+    FROM (VALUES(1,@c1,CONVERT(date,'20250630'),80000),(2,@c1,CONVERT(date,'20260630'),120000),
+        (3,@c1,CONVERT(date,'20270630'),25000),(4,@c3,CONVERT(date,'20260630'),4000),
+        (5,@c2,CONVERT(date,'20260630'),7000)) v(RowId,ClientId,SaleDate,Amount)
+    JOIN Clients c ON c.Id=v.ClientId;
+    DECLARE @future bigint,@secondTransfer bigint,@unassign bigint;
+    INSERT CommercialPortfolioOperations(EffectiveDate,Reason,ActorUserId) VALUES('20270101','Cambio futuro',@a);
+    SET @future=SCOPE_IDENTITY();
+    INSERT CommercialPortfolioChanges(OperationId,ClientId,PreviousUserId,SellerUserId) VALUES(@future,@c1,@a,@b),(@future,@c2,@b,@a);
+    INSERT CommercialPortfolioOperations(EffectiveDate,Reason,ActorUserId) VALUES('20270701','Segundo cambio',@a);
+    SET @secondTransfer=SCOPE_IDENTITY();
+    UPDATE Users SET Active=1 WHERE Id=@new;
+    INSERT CommercialPortfolioChanges(OperationId,ClientId,PreviousUserId,SellerUserId) VALUES(@secondTransfer,@c1,@b,@new);
+    INSERT CommercialPortfolioOperations(EffectiveDate,Reason,ActorUserId) VALUES('20280101','Desasignación',@a);
+    SET @unassign=SCOPE_IDENTITY();
+    INSERT CommercialPortfolioChanges(OperationId,ClientId,PreviousUserId,SellerUserId) VALUES(@unassign,@c1,@new,NULL);
+    DELETE FROM UserSellerCodes WHERE SellerCode=@oldCode AND UserId=@a;
+    INSERT UserSellerCodes(UserId,SellerCode) VALUES(@new,@oldCode);
+    UPDATE Clients SET Code=CONCAT('EDIT_',@suffix),Name='Prueba, datos actualizados',SellerCode=@newCode WHERE Id=@c1;
+    INSERT SalesTrackingGroups(Name,GroupType,SellerUserId) VALUES(CONCAT('TEST_GROUP_',@suffix),'Seller',@new);
+    INSERT SalesTrackingGroupCodes(GroupId,SellerCode,UpdatedByUserId,IsExplicit) VALUES(SCOPE_IDENTITY(),@oldCode,@a,1);
+    -- An import after the code reassignment still joins the same client.
+    INSERT HistoricalSalesLines(SourceDataset,SourceRow,SourceYear,SourceMonth,FamilyCode,FamilyName,BrandGroup,CategoryGroup,
+        ProductCode,ProductDescription,SellerCode,SellerDescription,GlobalSeller,ClientCode,ClientName,InvoiceNumber,
+        Quantity,NetSales,AmountPEN,Margin,SaleAtLocal,ReasonCode,ReasonDescription,Uom,PackFactor,Boxes,Units,
+        Cost,WarehouseCode,SourceStockBoxes,SourceStockUnits,SoldUnits,TimeEstimated)
+    SELECT @acrossYears,6,2026,7,'','','','LICORES','TEST','Nueva carga',@oldCode,@recordedName,'',CONCAT('T1_',@suffix),c.Name,
+        CONCAT(@acrossYears,'-6'),1,1500,1500,0,'20260701','','','UN',1,0,1,0,'',0,0,1,1 FROM Clients c WHERE c.Id=@c1;
+
+    SELECT d.Stage,YEAR(m.SaleAtLocal) SaleYear,m.SourceRow,m.Amount,m.ColumnKey
+    INTO #acrossYears FROM (VALUES('Antes','20261231',0),('Manuel','20270101',0),('Ronald','20270701',0),
+        ('Sin responsable','20280101',0),('Original','20280101',1)) d(Stage,ReferenceDate,Original)
+    CROSS APPLY dbo.fn_CommercialMovements('20250101','20280101',CONVERT(date,d.ReferenceDate),d.Original) m
+    WHERE m.SourceDataset=@acrossYears;
+    IF EXISTS(SELECT 1 FROM #acrossYears GROUP BY Stage HAVING COUNT(*)<>6 OR SUM(Amount)<>237500)
+       OR (SELECT COUNT(*) FROM #acrossYears)<>30
+       OR EXISTS(SELECT 1 FROM #acrossYears GROUP BY Stage,SourceRow HAVING COUNT(*)<>1)
+        THROW 51019,'Venta neta o unicidad diferente según la cartera',1;
+    IF EXISTS(SELECT 1 FROM #acrossYears WHERE SourceRow IN (1,2,3,6) AND ColumnKey<>
+        CASE Stage WHEN 'Antes' THEN CONCAT('USER:',@a) WHEN 'Manuel' THEN CONCAT('USER:',@b)
+            WHEN 'Ronald' THEN CONCAT('USER:',@new) WHEN 'Original' THEN CONCAT('USER:',@a) ELSE 'UNASSIGNED' END)
+        THROW 51020,'La atribución entre años o el vendedor original cambiaron incorrectamente',1;
+    IF EXISTS(SELECT 1 FROM #acrossYears WHERE Stage='Manuel' AND SourceRow IN(4,5) AND ColumnKey<>CONCAT('USER:',@a))
+        THROW 51021,'Una reasignación afectó a un cliente no seleccionado o no conservó el intercambio',1;
+
+    DECLARE @product varchar(30)=CONCAT('LIC_',@suffix),@order int;
+    INSERT Products(Code,Description,Brand) VALUES(@product,'Prueba de entrega','LICORES');
+    INSERT Orders(Number,ClientId,SellerId,SellerCode,Status) VALUES(CONCAT('PED_',@suffix),@c1,@a,@oldCode,'Accepted');
+    SET @order=SCOPE_IDENTITY();
+    INSERT OrderItems(OrderId,ProductCode,Quantity,UnitPrice,UnitQuantity,QuantityUnits) VALUES(@order,@product,1,38,1,1);
+    INSERT OrderFulfillmentEvents(OrderId,Status,ActorUserId,CreatedAt) VALUES(@order,'Delivered',@a,'2027-08-15T15:00:00');
+    IF NOT EXISTS(SELECT 1 FROM dbo.fn_CommercialMovements('20270801','20270901','20270701',0)
+        WHERE SourceDataset='PEDIDOS' AND InvoiceNumber=CONCAT('PED_',@suffix) AND ColumnKey=CONCAT('USER:',@new) AND Amount=38)
+       OR NOT EXISTS(SELECT 1 FROM dbo.fn_CommercialMovements('20270801','20270901','20280101',0)
+        WHERE SourceDataset='PEDIDOS' AND InvoiceNumber=CONCAT('PED_',@suffix) AND ColumnKey='UNASSIGNED')
+       OR NOT EXISTS(SELECT 1 FROM dbo.fn_CommercialMovements('20270801','20270901','20280101',1)
+        WHERE SourceDataset='PEDIDOS' AND InvoiceNumber=CONCAT('PED_',@suffix) AND ColumnKey=CONCAT('USER:',@a))
+        THROW 51022,'Los pedidos entregados no respetan la cartera o su vendedor original',1;
+    UPDATE SalesTrackingGroupCodes SET GroupId=@officeGroup WHERE SellerCode=@oldCode;
+    IF NOT EXISTS(SELECT 1 FROM dbo.fn_CommercialMovements('20270801','20270901','20280101',1)
+        WHERE SourceDataset='PEDIDOS' AND InvoiceNumber=CONCAT('PED_',@suffix) AND ColumnKey=CONCAT('USER:',@a))
+       OR NOT EXISTS(SELECT 1 FROM dbo.fn_CommercialMovements('20270801','20270901','20270701',0)
+        WHERE SourceDataset='PEDIDOS' AND InvoiceNumber=CONCAT('PED_',@suffix) AND ColumnKey='BRAND:OFICINA')
+       OR EXISTS(SELECT 1 FROM dbo.fn_CommercialMovements('20250101','20280101','20280101',1)
+        WHERE SourceDataset=@acrossYears AND ColumnKey<>CONCAT('USER:',@a))
+        THROW 51023,'La reasignación del canal no debe cambiar el vendedor original',1;
+    SELECT Stage,SaleYear,CASE ColumnKey WHEN CONCAT('USER:',@a) THEN 'Marisol' WHEN CONCAT('USER:',@b) THEN 'Manuel'
+        WHEN CONCAT('USER:',@new) THEN 'Ronald' ELSE ColumnKey END Seller,SUM(Amount) Net
+    FROM #acrossYears GROUP BY Stage,SaleYear,ColumnKey ORDER BY Stage,SaleYear,Seller;
     ROLLBACK;
     PRINT 'OK: conservation, commercial categories, transfers, as-of, reversals and immutable closing fixture.';
 END TRY

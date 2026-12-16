@@ -13,6 +13,14 @@ public static class CommercialPortfolioEndpoints
         var group=app.MapGroup("/api/commercial-portfolio").RequireAuthorization();
         group.AddEndpointFilter(async (context,next)=>
         {
+            try { return await next(context); }
+            catch(SqlException error) when(error.Number==1205 && HttpMethods.IsPost(context.HttpContext.Request.Method))
+            {
+                return Results.Conflict(new{message="Otra operación está actualizando la cartera. Vuelve a revisar el impacto antes de confirmar."});
+            }
+        });
+        group.AddEndpointFilter(async (context,next)=>
+        {
             var h=context.HttpContext;
             if(h.User.IsInRole("Admin"))return await next(context);
             var action=h.Request.Path.Value?["/api/commercial-portfolio".Length..]??"";
@@ -193,7 +201,7 @@ public static class CommercialPortfolioEndpoints
             while(await r.ReadAsync(h.RequestAborted))rows.Add(new{dataset=Str(0),row=Convert.ToInt64(r.GetValue(1)),date=r.GetDateTime(2),document=Str(3),clientCode=Str(4),client=Str(5),productCode=Str(6),product=Str(7),category=Str(8),originalCode=Str(9),originalSeller=Str(10),originalUserId=NullableInt(r,11),portfolioUserId=NullableInt(r,12),column=Str(13),amount=r.GetDecimal(14),assignedSeller=Str(15),reason=Str(16)});
             return Results.Ok(new { rows,amount,count });
         }).RequireAuthorization();
-        group.MapGet("/clients", async (DateOnly? date, string? search, int? seller, bool? unassigned, int? page, DateOnly? from, DateOnly? to, HttpContext h) =>
+        group.MapGet("/clients", async (DateOnly? date, string? search, int? seller, bool? unassigned, int? page, DateOnly? from, DateOnly? to, bool? sellerSales, HttpContext h) =>
         {
             var timer=Stopwatch.StartNew();
             var asOf=date??Today();
@@ -215,18 +223,27 @@ public static class CommercialPortfolioEndpoints
                     and (@unassigned=0 or SellerUserId is null or Active=0);
                 select count(*) from #filtered;
                 select * into #page from #filtered order by ClientCode,ClientId offset @skip rows fetch next 50 rows only;
-                select h.ClientCode,sum(h.Amount) Amount into #sales
+                select h.PortfolioClientId ClientId,sum(h.Amount) Amount into #sales
                 from dbo.fn_CommercialHistorical(@first,@until,@date,0,N'[]') h
-                where h.Category='LICORES' and (h.ColumnKey like 'USER:%' or h.ColumnKey in('UNASSIGNED','BRAND:OTROS'))
-                group by h.ClientCode;
-                select p.*,coalesce(s.Amount,0) from #page p left join #sales s on s.ClientCode=p.ClientCode
+                where @sellerSales=1 and h.Category='LICORES' and (h.ColumnKey like 'USER:%' or h.ColumnKey in('UNASSIGNED','BRAND:OTROS'))
+                group by h.PortfolioClientId;
+                select p.ClientId,sum(h.AmountPEN) NetAmount into #pageSales
+                from dbo.vw_CommercialEffectiveHistorical h
+                left join dbo.CommercialHistoricalOrigin origin on origin.SourceDataset=h.SourceDataset and origin.SourceRow=h.SourceRow
+                left join dbo.Clients matched on origin.ClientId is null and matched.Code=h.ClientCode
+                join #page p on p.ClientId=coalesce(origin.ClientId,matched.Id)
+                where h.SaleAtLocal>=@first and h.SaleAtLocal<@until group by p.ClientId;
+                select p.*,coalesce(s.Amount,0),coalesce(n.NetAmount,0) from #page p
+                left join #sales s on s.ClientId=p.ClientId left join #pageSales n on n.ClientId=p.ClientId
                 order by p.ClientCode,p.ClientId;
                 select u.Id,u.UserName,u.Active,count(p.ClientId),coalesce(sum(s.Amount),0)
-                from dbo.Users u left join #portfolio p on p.SellerUserId=u.Id left join #sales s on s.ClientCode=p.ClientCode
+                from dbo.Users u left join #portfolio p on p.SellerUserId=u.Id left join #sales s on s.ClientId=p.ClientId
                 where u.Role='Seller' group by u.Id,u.UserName,u.Active order by u.Active desc,u.UserName;
                 select count(*),count(case when SellerUserId is null or Active=0 then 1 end),
                     (select count(distinct d.ClientId) from CommercialPortfolioChanges d
                      join CommercialPortfolioOperations o on o.Id=d.OperationId
+                     where o.EffectiveDate between dateadd(day,-29,@date) and @date),
+                    (select count(*) from CommercialPortfolioOperations o
                      where o.EffectiveDate between dateadd(day,-29,@date) and @date)
                 from #portfolio;
                 """,c);
@@ -236,33 +253,47 @@ public static class CommercialPortfolioEndpoints
             cmd.Parameters.AddWithValue("@search",term[..Math.Min(term.Length,150)]);
             cmd.Parameters.AddWithValue("@seller",(object?)seller??DBNull.Value);
             cmd.Parameters.AddWithValue("@unassigned",unassigned??false);
+            cmd.Parameters.Add("@sellerSales",SqlDbType.Bit).Value=sellerSales??true;
             cmd.Parameters.AddWithValue("@skip",(Math.Clamp(page??1,1,100000)-1)*50);
             using var r=await cmd.ExecuteReaderAsync(h.RequestAborted);
             await r.ReadAsync();var total=r.GetInt32(0);
             await r.NextResultAsync();
             var clients=new List<object>();var sellers=new List<object>();
             while(await r.ReadAsync())clients.Add(new{id=r.GetInt32(0),code=r.GetString(1),name=r.GetString(2),ruc=r.GetString(3),
-                sellerUserId=NullableInt(r,4),seller=r.IsDBNull(5)?null:r.GetString(5),sellerActive=!r.IsDBNull(6)&&r.GetBoolean(6),historical=r.GetDecimal(7)});
+                sellerUserId=NullableInt(r,4),seller=r.IsDBNull(5)?null:r.GetString(5),sellerActive=!r.IsDBNull(6)&&r.GetBoolean(6),historical=r.GetDecimal(7),netSales=r.GetDecimal(8)});
             await r.NextResultAsync();
             while(await r.ReadAsync())sellers.Add(new{id=r.GetInt32(0),name=r.GetString(1),active=r.GetBoolean(2),clients=r.GetInt32(3),historical=r.GetDecimal(4)});
             await r.NextResultAsync();await r.ReadAsync();
-            return Measured(h,timer,connection,new{clients,sellers,total,summary=new{clients=r.GetInt32(0),unassigned=r.GetInt32(1),recent=r.GetInt32(2)}});
+            return Measured(h,timer,connection,new{clients,sellers,total,summary=new{clients=r.GetInt32(0),unassigned=r.GetInt32(1),recent=r.GetInt32(2),transfers=r.GetInt32(3)}});
         });
 
-        group.MapGet("/operations", async (int? page) =>
+        group.MapGet("/operations", async (int? page,bool? scheduled) =>
         {
             await using var c = await Open(connectionString);
             using var cmd = new SqlCommand("""
-                select o.Id,o.EffectiveDate,o.RecordedAt,o.Reason,u.UserName,o.ReversesId,count(d.ClientId)
-                from dbo.CommercialPortfolioOperations o join dbo.Users u on u.Id=o.ActorUserId
-                join dbo.CommercialPortfolioChanges d on d.OperationId=o.Id
-                group by o.Id,o.EffectiveDate,o.RecordedAt,o.Reason,u.UserName,o.ReversesId
-                order by o.Id desc offset @skip rows fetch next 50 rows only
+                with operations as (
+                    select o.* from dbo.CommercialPortfolioOperations o
+                    where @scheduled is null or @scheduled=case when o.EffectiveDate>@today then 1 else 0 end
+                    order by o.Id desc offset @skip rows fetch next 50 rows only
+                )
+                select o.Id,o.EffectiveDate,o.RecordedAt,o.Reason,u.UserName,o.ReversesId,items.Clients,
+                    origins.Names,targets.Names
+                from operations o join dbo.Users u on u.Id=o.ActorUserId
+                cross apply (select count(*) Clients from dbo.CommercialPortfolioChanges where OperationId=o.Id) items
+                outer apply (select string_agg(convert(nvarchar(max),x.Name),N', ') Names from (
+                    select distinct coalesce(old.UserName,N'Sin asignar') Name from dbo.CommercialPortfolioChanges d
+                    left join dbo.Users old on old.Id=d.PreviousUserId where d.OperationId=o.Id) x) origins
+                outer apply (select string_agg(convert(nvarchar(max),x.Name),N', ') Names from (
+                    select distinct coalesce(next.UserName,N'Sin asignar') Name from dbo.CommercialPortfolioChanges d
+                    left join dbo.Users next on next.Id=d.SellerUserId where d.OperationId=o.Id) x) targets
+                order by o.Id desc
                 """, c);
             cmd.Parameters.AddWithValue("@skip", (Math.Clamp(page ?? 1, 1, 100000) - 1) * 50);
+            cmd.Parameters.Add("@scheduled",SqlDbType.Bit).Value=(object?)scheduled??DBNull.Value;
+            cmd.Parameters.Add("@today",SqlDbType.Date).Value=Today().ToDateTime(TimeOnly.MinValue);
             using var r = await cmd.ExecuteReaderAsync();
             var rows = new List<object>();
-            while(await r.ReadAsync()) rows.Add(new {id=r.GetInt64(0), effectiveDate=r.GetDateTime(1).ToString("yyyy-MM-dd"), recordedAt=r.GetDateTime(2), reason=r.GetString(3), actor=r.GetString(4), reversesId=r.IsDBNull(5)?(long?)null:r.GetInt64(5), clients=r.GetInt32(6), status=r.GetDateTime(1).Date>Today().ToDateTime(TimeOnly.MinValue)?"Programada":"Aplicada"});
+            while(await r.ReadAsync()) rows.Add(new {id=r.GetInt64(0), effectiveDate=r.GetDateTime(1).ToString("yyyy-MM-dd"), recordedAt=r.GetDateTime(2), reason=r.GetString(3), actor=r.GetString(4), reversesId=r.IsDBNull(5)?(long?)null:r.GetInt64(5), clients=r.GetInt32(6), origin=r.IsDBNull(7)?"—":r.GetString(7), destination=r.IsDBNull(8)?"—":r.GetString(8), status=r.GetDateTime(1).Date>Today().ToDateTime(TimeOnly.MinValue)?"Programada":"Aplicada"});
             return Results.Ok(rows);
         });
 
@@ -380,10 +411,10 @@ public static class CommercialPortfolioEndpoints
         await using var tx=(SqlTransaction)await c.BeginTransactionAsync(IsolationLevel.Serializable);
         using(var tables=new SqlCommand("""
             create table #moves(ClientId int primary key, SellerUserId int null, PreviousUserId int null);
-            create table #before(SourceDataset varchar(100) not null,SourceRow int not null,
+            create table #before(SourceDataset varchar(100) not null,SourceRow bigint not null,
                 ColumnKey nvarchar(106),Amount decimal(19,4),Category nvarchar(100),
                 PortfolioClientId int,PortfolioTransferEligible bit not null);
-            create table #after(SourceDataset varchar(100) not null,SourceRow int not null,
+            create table #after(SourceDataset varchar(100) not null,SourceRow bigint not null,
                 ColumnKey nvarchar(106),Amount decimal(19,4));
             """,c,tx))await tables.ExecuteNonQueryAsync();
         using var prepareMoves=Command("""
@@ -414,7 +445,7 @@ public static class CommercialPortfolioEndpoints
         using var verify=Command($"""
             insert #before
             select h.SourceDataset,h.SourceRow,h.ColumnKey,h.Amount,h.Category,h.PortfolioClientId,h.PortfolioTransferEligible
-            from dbo.fn_CommercialHistorical(@first,dateadd(day,1,@cutoff),@effective,0,N'[]') h
+            from dbo.fn_CommercialMovements(@first,dateadd(day,1,@cutoff),@effective,0) h
             {affectedJoin};
             -- Reassignment changes the owner of an existing line. It carries the original identity and net amount.
             insert #after
