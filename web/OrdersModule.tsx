@@ -173,17 +173,17 @@ async function saveOrderPdf(id: number) {
   doc.save(`Orden-${d.number}.pdf`);showToast("PDF generado correctamente.","success");
 }
 
-export function OrdersModule({ user = { role: "Seller" } }: { user?: any }) {
+export function OrdersModule({ user = { role: "Seller" },startOpen=false }: { user?: any;startOpen?:boolean }) {
   const [orders, setOrders] = useState<Order[]>([]),
     [query, setQuery] = useState(""),
-    [open, setOpen] = useState(false),
+    [open, setOpen] = useState(()=>startOpen||Boolean((user.role==="Admin"||user.role==="Seller")&&sessionStorage.getItem("demo.newOrder"))),
     [retailHistoryOpen,setRetailHistoryOpen]=useState(false),
     [retailImportOpen, setRetailImportOpen] = useState(()=>Boolean(localStorage.getItem(retailBatchKey(user)))),
     [retailDraft, setRetailDraft] = useState<any>(),
     [retailRevision,setRetailRevision]=useState(0),
     [users, setUsers] = useState<any[]>([]),
     [userFilter, setUserFilter] = useState(""),
-    [statusFilter, setStatusFilter] = useState(""),
+    [statusFilter, setStatusFilter] = useState(()=>{const value=sessionStorage.getItem("airy.orders.status")||"";sessionStorage.removeItem("airy.orders.status");return value}),
     [dateFrom, setDateFrom] = useState(""),
     [dateTo, setDateTo] = useState(""),
     [detail, setDetail] = useState<Detail>(),
@@ -238,7 +238,8 @@ export function OrdersModule({ user = { role: "Seller" } }: { user?: any }) {
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
   }, [userFilter, detail?.id]);
-  useEffect(() => { if ((user.role === "Admin" || user.role === "Seller") && sessionStorage.getItem("demo.newOrder")) { sessionStorage.removeItem("demo.newOrder"); setOpen(true); } }, [user.role]);
+  useEffect(() => { if(open)sessionStorage.removeItem("demo.newOrder"); }, [open]);
+  useEffect(() => { if(startOpen&&(user.role==="Admin"||user.role==="Seller"))setOpen(true); }, [startOpen,user.role]);
   useEffect(() => {
     if (user.role === "Admin") request("/users").then(setUsers);
   }, [user.role]);

@@ -69,7 +69,7 @@ type Device = {
   lastSeenAt: string;
 };
 type Preference = { category: string; appEnabled: boolean; deviceEnabled: boolean };
-type SettingsSection =
+export type SettingsSection =
   | "account"
   | "preferences"
   | "appearance"
@@ -150,22 +150,22 @@ const settingsSections: {
   {
     id: "parameters",
     icon: "PA",
-    title: "Parámetros generales",
-    description: "Información de catálogos y valores administrados.",
+    title: "Configuración Retail",
+    description: "Formatos, productos, equivalencias, clientes y locales Retail.",
     tone: "violet",
   },
   {
     id: "historical-sales",
     icon: "PA",
-    title: "Histórico de ventas",
-    description: "Importaciones y reglas comerciales.",
+    title: "Fuentes e histórico",
+    description: "Importaciones y reglas del histórico comercial.",
     tone: "violet",
   },
   {
     id: "tracking-layout",
     icon: "PA",
-    title: "Seguimiento comercial",
-    description: "Visibilidad y orden de los vendedores.",
+    title: "Diseño del seguimiento",
+    description: "Visibilidad y orden del seguimiento mensual.",
     tone: "violet",
   },
   {
@@ -178,7 +178,7 @@ const settingsSections: {
   {
     id: "maintenance",
     icon: "MA",
-    title: "Respaldo y mantenimiento",
+    title: "Respaldos y mantenimiento",
     description: "Consulta el alcance del mantenimiento del sistema.",
     tone: "cyan",
   },
@@ -220,10 +220,16 @@ export function SettingsModule({
   user,
   onLogout,
   navigate,
+  initialSection,
+  mode = "account",
+  onBack,
 }: {
   user: any;
   onLogout: () => void;
   navigate: (view: string) => void;
+  initialSection?: SettingsSection;
+  mode?: "account" | "admin";
+  onBack?: () => void;
 }) {
   const [prefs, setPrefs] = useState<Preference[]>([]),
     [devices, setDevices] = useState<Device[]>([]),
@@ -238,8 +244,11 @@ export function SettingsModule({
     ),
     [portfolioSeller] = useState(()=>Number(sessionStorage.getItem("airy.portfolio.seller"))||undefined),
     [portfolioAccess, setPortfolioAccess] = useState(user.role==="Admin"),
-    [section, setSection] = useState<SettingsSection | null>(()=>sessionStorage.getItem("airy.portfolio.seller")?"portfolio":null),
+    [section, setSection] = useState<SettingsSection | null>(()=>sessionStorage.getItem("airy.portfolio.seller")?"portfolio":initialSection??null),
     [settingsQuery, setSettingsQuery] = useState("");
+  const accountSections:SettingsSection[]=["account","notifications","devices","appearance","privacy","security","about"];
+  const adminSections:SettingsSection[]=["integrations","parameters","historical-sales","tracking-layout","maintenance"];
+  const visibleSectionIds=mode==="account"?accountSections:adminSections;
   useEffect(()=>{
     sessionStorage.removeItem("airy.portfolio.seller");
     fetch("/api/commercial-portfolio/access").then(response=>response.ok?response.json():null)
@@ -394,7 +403,7 @@ export function SettingsModule({
                 <SettingsIcon name="CF" />
                 <b>Configuración</b>
               </div>
-              {settingsSections.filter((item) => item.id !== "preferences" && (item.id==="portfolio"?portfolioAccess:(!["maintenance","historical-sales","tracking-layout"].includes(item.id) || user.role === "Admin"))).map((item) => (
+              {settingsSections.filter((item) => visibleSectionIds.includes(item.id) && (item.id==="portfolio"?portfolioAccess:(!["maintenance","historical-sales","tracking-layout"].includes(item.id) || user.role === "Admin"))).map((item) => (
                 <button
                   key={item.id}
                   className={section === item.id ? "active" : ""}
@@ -408,26 +417,17 @@ export function SettingsModule({
                   <b>›</b>
                 </button>
               ))}
-              {user.role === "Admin" && (
-                <button onClick={() => navigate("users")}>
-                  <span className="settings-mini-icon violet">
-                    <SettingsIcon name="US" />
-                  </span>
-                  <span>Usuarios y permisos</span>
-                  <b>›</b>
-                </button>
-              )}
             </nav>
             <div className="settings-detail-main">
               <nav className="settings-breadcrumb" aria-label="Ruta de navegación">
-                <button onClick={() => setSection(null)}>Configuración</button>
+                <button onClick={() => onBack?onBack():setSection(null)}>{mode==="account"?"Mi cuenta":"Administración"}</button>
                 <span>/</span>
                 <b>{settingsSections.find((x) => x.id === section)?.title}</b>
                 {section === "parameters" && <><span aria-hidden="true">›</span><span aria-current="page">Configuración Retail</span></>}
               </nav>
               {section !== "parameters" && <header className="settings-title settings-detail-hero">
                 <div>
-                  <span className="settings-kicker">CONFIGURACIÓN</span>
+                  <span className="settings-kicker">{mode==="account"?"MI CUENTA":"ADMINISTRACIÓN"}</span>
                   <span className={`settings-card-icon ${settingsSections.find((x) => x.id === section)?.tone}`}>
                     <SettingsIcon name={settingsSections.find((x) => x.id === section)?.icon || "CU"} />
                   </span>

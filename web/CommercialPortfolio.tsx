@@ -6,9 +6,9 @@ import { SearchCombobox } from "./SearchCombobox";
 import { showToast } from "./Toast";
 import "./commercial-portfolio.css";
 
-type Client={id:number;code:string;name:string;ruc?:string;sellerUserId:number|null;seller:string|null;sellerActive?:boolean;historical?:number;netSales?:number};
+type Client={id:number;code:string;name:string;ruc?:string;sellerUserId:number|null;seller:string|null;sellerActive?:boolean;hasExplicitAssignment:boolean;historical?:number;netSales?:number};
 type Seller={id:number;name:string;active:boolean;clients:number;historical:number};
-type Move={clientId:number;code:string;name:string;previousUserId:number|null;sellerUserId:number|null};
+type Move={clientId:number;code:string;name:string;previousUserId:number|null;sellerUserId:number|null;previousHasAssignment:boolean};
 type Impact={seller:string;previous:number;kept:number;gained:number;lost:number;newCount:number;before:number;after:number};
 type Preview={rows:Impact[];totalBefore:number;totalAfter:number};
 type Operation={id:number;effectiveDate:string;recordedAt:string;reason:string;actor:string;clients:number;status:string;reversesId:number|null;origin:string;destination:string};
@@ -57,7 +57,7 @@ export function CommercialPortfolio({initialSeller}:{initialSeller?:number}){
   const moves:Move[]=selected.flatMap(c=>{
     const target=quick?quickTarget:targets[c.id];
     return target===undefined||(target||null)===c.sellerUserId?[]:[{
-      clientId:c.id,code:c.code,name:c.name,previousUserId:c.sellerUserId,sellerUserId:target||null,
+      clientId:c.id,code:c.code,name:c.name,previousUserId:c.sellerUserId,sellerUserId:target||null,previousHasAssignment:c.hasExplicitAssignment,
     }];
   });
   const validPeriod=!!from&&!!to&&from<=to;
@@ -116,7 +116,7 @@ export function CommercialPortfolio({initialSeller}:{initialSeller?:number}){
     const form=new FormData();form.append("file",file);
     const result=await api<{changes:Move[];errors:ImportIssue[];unchanged:number}>("/read-distribution?effectiveDate="+effective,{method:"POST",body:form});
     setIssues(result.errors);
-    setPeople(Object.fromEntries(result.changes.map(m=>[m.clientId,{id:m.clientId,code:m.code,name:m.name,sellerUserId:m.previousUserId,seller:null}])));
+    setPeople(Object.fromEntries(result.changes.map(m=>[m.clientId,{id:m.clientId,code:m.code,name:m.name,sellerUserId:m.previousUserId,seller:null,hasExplicitAssignment:m.previousHasAssignment}])));
     setTargets(Object.fromEntries(result.changes.map(m=>[m.clientId,m.sellerUserId??0])));
     if(result.changes.length||result.errors.length)setStep(2);
     else showToast("El archivo no contiene cambios de cartera.","info");

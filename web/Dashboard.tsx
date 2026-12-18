@@ -1,4 +1,5 @@
 import { ReportingDashboard } from "./ReportingDashboard";
+import { HomeDashboard } from "./HomeDashboard";
 const paths: Record<string, string> = {
   grid: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   orders:
@@ -27,4 +28,5 @@ export function NavIcon({ name, size = 20 }: { name: string; size?: number }) {
     </svg>
   );
 }
-export function Dashboard({role,navigate}:{role:string;navigate:(view:string)=>void}) { return <ReportingDashboard role={role} navigate={navigate}/>; }
+export function Dashboard({user,role,navigate,onNewOrder}:{user?:{role:string;approvalArea?:string};role?:string;navigate:(view:string)=>void;onNewOrder?:()=>void}) { return <HomeDashboard user={user||{role:role||"Seller"}} navigate={navigate} onNewOrder={onNewOrder||(()=>navigate("orders"))}/>; }
+export function CommercialAnalysis({role,navigate}:{role:string;navigate:(view:string)=>void}) { return <ReportingDashboard role={role} navigate={navigate}/>; }

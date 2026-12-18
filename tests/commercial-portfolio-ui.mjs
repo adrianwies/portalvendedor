@@ -34,9 +34,9 @@ try {
   assert.equal(fixture.clients.length,3);
   const [a,b,c]=["a","b","c"].map(letter=>fixture.sellers.find(row=>row.name==="qa-cartera-1512-"+letter).id);
   const [one,two,three]=fixture.clients;
-  const move=(clientId,previousUserId,sellerUserId)=>({clientId,previousUserId,sellerUserId});
+  const move=(clientId,previousUserId,sellerUserId,previousHasAssignment=true)=>({clientId,previousUserId,sellerUserId,previousHasAssignment});
   const body=changes=>({changes,effectiveDate:date,from:"2026-11-01",cutoff:"2026-11-30",confirmed:true});
-  await send("/operations",body([move(one.id,null,a),move(two.id,null,a),move(three.id,null,b)]));
+  await send("/operations",body([move(one.id,null,a,false),move(two.id,null,a,false),move(three.id,null,b,false)]));
 
   await page.goto("/",{waitUntil:"domcontentloaded"});
   await page.getByRole("button",{name:"Abrir configuración",exact:true}).click();

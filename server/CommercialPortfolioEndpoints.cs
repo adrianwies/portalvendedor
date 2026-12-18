@@ -211,10 +211,11 @@ public static class CommercialPortfolioEndpoints
             await using var c=await Open(connectionString);
             var connection=timer.Elapsed;
             using var cmd=new SqlCommand("""
-                select p.ClientId,p.ClientCode,p.ClientName,c.Ruc,p.SellerUserId,u.UserName,u.Active
+                select p.ClientId,p.ClientCode,p.ClientName,c.Ruc,p.SellerUserId,u.UserName,u.Active,
+                    convert(bit,case when p.AssignmentOperationId is null then 0 else 1 end) HasExplicitAssignment
                 into #portfolio from dbo.fn_CommercialPortfolio(@date) p
                 join dbo.Clients c on c.Id=p.ClientId left join dbo.Users u on u.Id=p.SellerUserId;
-                select ClientId,ClientCode,ClientName,Ruc,SellerUserId,UserName,Active into #filtered
+                select ClientId,ClientCode,ClientName,Ruc,SellerUserId,UserName,Active,HasExplicitAssignment into #filtered
                 from #portfolio
                 where (@search='' or charindex(@search,ClientCode collate Latin1_General_100_CI_AI)>0
                     or charindex(@search,ClientName collate Latin1_General_100_CI_AI)>0
@@ -260,7 +261,8 @@ public static class CommercialPortfolioEndpoints
             await r.NextResultAsync();
             var clients=new List<object>();var sellers=new List<object>();
             while(await r.ReadAsync())clients.Add(new{id=r.GetInt32(0),code=r.GetString(1),name=r.GetString(2),ruc=r.GetString(3),
-                sellerUserId=NullableInt(r,4),seller=r.IsDBNull(5)?null:r.GetString(5),sellerActive=!r.IsDBNull(6)&&r.GetBoolean(6),historical=r.GetDecimal(7),netSales=r.GetDecimal(8)});
+                sellerUserId=NullableInt(r,4),seller=r.IsDBNull(5)?null:r.GetString(5),sellerActive=!r.IsDBNull(6)&&r.GetBoolean(6),
+                hasExplicitAssignment=r.GetBoolean(7),historical=r.GetDecimal(8),netSales=r.GetDecimal(9)});
             await r.NextResultAsync();
             while(await r.ReadAsync())sellers.Add(new{id=r.GetInt32(0),name=r.GetString(1),active=r.GetBoolean(2),clients=r.GetInt32(3),historical=r.GetDecimal(4)});
             await r.NextResultAsync();await r.ReadAsync();
@@ -313,7 +315,7 @@ public static class CommercialPortfolioEndpoints
             return Results.Ok(rows);
         });
 
-        group.MapPost("/preview", async (PortfolioRequest x,HttpContext h) => await Change(connectionString,x,0,true,null,h));
+        group.MapPost("/preview", async (PortfolioRequest x,HttpContext h) => await Change(connectionString,x,Actor(h),true,null,h));
         group.MapPost("/read-distribution",async (IFormFile file,DateOnly effectiveDate) =>
         {
             if(file.Length is <=0 or > 5_000_000 || Path.GetExtension(file.FileName).ToLowerInvariant() is not (".xls" or ".xlsx"))
@@ -359,7 +361,8 @@ public static class CommercialPortfolioEndpoints
                     from UserSellerCodes x join Users u on u.Id=x.UserId and u.Active=1 and u.Role='Seller'
                     group by x.SellerCode having count(distinct x.UserId)=1
                 )
-                select v.[key],v.value,p.ClientId,p.SellerUserId,coalesce(direct.Id,c.UserId),p.ClientName
+                select v.[key],v.value,p.ClientId,p.SellerUserId,coalesce(direct.Id,c.UserId),p.ClientName,
+                    convert(bit,case when p.AssignmentOperationId is null then 0 else 1 end)
                 from openjson(@rows) v left join dbo.fn_CommercialPortfolio(@effective) p on p.ClientCode=v.[key] collate database_default
                 left join codes c on c.SellerCode=v.value
                 left join Users direct on direct.UserName=v.value and direct.Role='Seller' and direct.Active=1
@@ -379,7 +382,7 @@ public static class CommercialPortfolioEndpoints
                     errors.Add(new{row,clientCode=code,sellerCode=r.GetString(1),message=$"Fila {row}: {reason}"});
                 }
                 else if(previous==next)unchanged++;
-                else changes.Add(new{clientId=client,previousUserId=previous,sellerUserId=next,code=r.GetString(0),name=r.GetString(5)});
+                else changes.Add(new{clientId=client,previousUserId=previous,sellerUserId=next,code=r.GetString(0),name=r.GetString(5),previousHasAssignment=r.GetBoolean(6)});
             }
             return Results.Ok(new{changes,errors,unchanged});
         }).DisableAntiforgery();
@@ -387,11 +390,11 @@ public static class CommercialPortfolioEndpoints
         group.MapPost("/operations/{id:long}/reverse", async (long id,PortfolioReverse x,HttpContext h) =>
         {
             await using var c = await Open(connectionString);
-            using var cmd = new SqlCommand("select ClientId,PreviousUserId,SellerUserId from dbo.CommercialPortfolioChanges where OperationId=@id",c);
+            using var cmd = new SqlCommand("select ClientId,PreviousUserId,SellerUserId,PreviousHasAssignment,HasAssignment from dbo.CommercialPortfolioChanges where OperationId=@id",c);
             cmd.Parameters.AddWithValue("@id",id);
             using var r=await cmd.ExecuteReaderAsync();
             var changes=new List<PortfolioMove>();
-            while(await r.ReadAsync()) changes.Add(new(r.GetInt32(0),NullableInt(r,1),NullableInt(r,2)));
+            while(await r.ReadAsync()) changes.Add(new(r.GetInt32(0),NullableInt(r,1),NullableInt(r,2),r.GetBoolean(3),r.GetBoolean(4)));
             if(changes.Count==0)return Results.NotFound();
             return await Change(connectionString,new(x.EffectiveDate,x.Reason,x.EffectiveDate,changes),Actor(h),false,id,h);
         });
@@ -410,7 +413,8 @@ public static class CommercialPortfolioEndpoints
         var connection=timer.Elapsed;
         await using var tx=(SqlTransaction)await c.BeginTransactionAsync(IsolationLevel.Serializable);
         using(var tables=new SqlCommand("""
-            create table #moves(ClientId int primary key, SellerUserId int null, PreviousUserId int null);
+            create table #moves(ClientId int primary key, SellerUserId int null, PreviousUserId int null,
+                HasAssignment bit not null,PreviousHasAssignment bit not null);
             create table #before(SourceDataset varchar(100) not null,SourceRow bigint not null,
                 ColumnKey nvarchar(106),Amount decimal(19,4),Category nvarchar(100),
                 PortfolioClientId int,PortfolioTransferEligible bit not null);
@@ -418,8 +422,9 @@ public static class CommercialPortfolioEndpoints
                 ColumnKey nvarchar(106),Amount decimal(19,4));
             """,c,tx))await tables.ExecuteNonQueryAsync();
         using var prepareMoves=Command("""
-            insert #moves select ClientId,SellerUserId,PreviousUserId
-            from openjson(@changes) with(ClientId int '$.clientId', SellerUserId int '$.sellerUserId', PreviousUserId int '$.previousUserId');
+            insert #moves select ClientId,SellerUserId,PreviousUserId,coalesce(HasAssignment,1),coalesce(PreviousHasAssignment,1)
+            from openjson(@changes) with(ClientId int '$.clientId', SellerUserId int '$.sellerUserId', PreviousUserId int '$.previousUserId',
+                HasAssignment bit '$.hasAssignment',PreviousHasAssignment bit '$.previousHasAssignment');
             """);
         prepareMoves.Parameters.Add("@changes",SqlDbType.NVarChar,-1).Value=JsonSerializer.Serialize(x.Changes,Json);
         await prepareMoves.ExecuteNonQueryAsync();
@@ -429,7 +434,8 @@ public static class CommercialPortfolioEndpoints
             left join dbo.Users u on u.Id=v.SellerUserId and u.Active=1 and u.Role='Seller'
             where p.ClientId is null or (v.SellerUserId is not null and u.Id is null)
               or isnull(p.SellerUserId,0)<>isnull(v.PreviousUserId,0)
-              or isnull(v.SellerUserId,0)=isnull(v.PreviousUserId,0)
+              or convert(bit,case when p.AssignmentOperationId is null then 0 else 1 end)<>v.PreviousHasAssignment
+              or (v.HasAssignment=v.PreviousHasAssignment and isnull(v.SellerUserId,0)=isnull(v.PreviousUserId,0))
               or exists(select 1 from dbo.CommercialPortfolioChanges d
                 join dbo.CommercialPortfolioOperations o on o.Id=d.OperationId
                 where d.ClientId=v.ClientId and (o.EffectiveDate>@effective or (@reverses is not null and o.Id>@reverses)))
@@ -442,19 +448,36 @@ public static class CommercialPortfolioEndpoints
 
         // The preview needs the period baseline for seller balances. Confirmation only needs the affected clients.
         var affectedJoin=preview?"":"join #moves scope on scope.ClientId=h.PortfolioClientId";
-        using var verify=Command($"""
+        using var captureBefore=Command($"""
             insert #before
             select h.SourceDataset,h.SourceRow,h.ColumnKey,h.Amount,h.Category,h.PortfolioClientId,h.PortfolioTransferEligible
             from dbo.fn_CommercialMovements(@first,dateadd(day,1,@cutoff),@effective,0) h
             {affectedJoin};
-            -- Reassignment changes the owner of an existing line. It carries the original identity and net amount.
-            insert #after
-            select b.SourceDataset,b.SourceRow,
-                case when b.PortfolioTransferEligible=0 then b.ColumnKey
-                     when m.SellerUserId is null then 'UNASSIGNED' else concat('USER:',m.SellerUserId) end ColumnKey,
-                b.Amount
-            from #before b join #moves m on m.ClientId=b.PortfolioClientId;
             create unique clustered index IX_Before on #before(SourceDataset,SourceRow);
+            """);
+        captureBefore.Parameters.AddWithValue("@first",first.ToDateTime(TimeOnly.MinValue));
+        captureBefore.Parameters.AddWithValue("@cutoff",x.Cutoff.ToDateTime(TimeOnly.MinValue));
+        await captureBefore.ExecuteNonQueryAsync();
+
+        // Write inside the serializable transaction before calculating the target state. Preview rolls this back.
+        // This makes implicit fallback, explicit assignment and explicit unassignment use the same production functions.
+        using var write=Command("""
+            insert dbo.CommercialPortfolioOperations(EffectiveDate,Reason,ActorUserId,ReversesId)
+                values(@effective,@reason,@actor,@reverses);
+            declare @operation bigint=scope_identity();
+            insert dbo.CommercialPortfolioChanges(OperationId,ClientId,PreviousUserId,SellerUserId,PreviousHasAssignment,HasAssignment)
+                select @operation,ClientId,PreviousUserId,SellerUserId,PreviousHasAssignment,HasAssignment from #moves;
+            select @operation;
+            """);
+        write.Parameters.AddWithValue("@reason",x.Reason?.Trim()??"");
+        write.Parameters.AddWithValue("@actor",actor);
+        var id=(long)(await write.ExecuteScalarAsync())!;
+
+        using var verify=Command("""
+            insert #after
+            select h.SourceDataset,h.SourceRow,h.ColumnKey,h.Amount
+            from dbo.fn_CommercialMovements(@first,dateadd(day,1,@cutoff),@effective,0) h
+            join #moves m on m.ClientId=h.PortfolioClientId;
             create unique clustered index IX_After on #after(SourceDataset,SourceRow);
             select coalesce(sum(b.Amount),0),coalesce(sum(coalesce(a.Amount,b.Amount)),0),
                 convert(bit,case when count_big(m.ClientId)=count_big(a.SourceRow) and
@@ -510,20 +533,9 @@ public static class CommercialPortfolioEndpoints
                 rows.Add(new(r.GetString(0),previous,r.GetInt32(2),gained,lost,previous+gained-lost,before,gain,loss,before+gain-loss));
             }
             await r.CloseAsync();
-            await tx.CommitAsync();
+            await tx.RollbackAsync();
             return Measured(h,timer,connection,new {rows,totalBefore=original,totalAfter=adjusted});
         }
-        using var write=Command("""
-            insert dbo.CommercialPortfolioOperations(EffectiveDate,Reason,ActorUserId,ReversesId)
-                values(@effective,@reason,@actor,@reverses);
-            declare @operation bigint=scope_identity();
-            insert dbo.CommercialPortfolioChanges(OperationId,ClientId,PreviousUserId,SellerUserId)
-                select @operation,ClientId,PreviousUserId,SellerUserId from #moves;
-            select @operation;
-            """);
-        write.Parameters.AddWithValue("@reason",x.Reason?.Trim()??"");
-        write.Parameters.AddWithValue("@actor",actor);
-        var id=(long)(await write.ExecuteScalarAsync())!;
         await tx.CommitAsync();
         return Measured(h,timer,connection,new {id});
 
@@ -577,7 +589,7 @@ public static class CommercialPortfolioEndpoints
     }
 }
 
-public sealed record PortfolioMove(int ClientId,int? SellerUserId,int? PreviousUserId);
+public sealed record PortfolioMove(int ClientId,int? SellerUserId,int? PreviousUserId,bool? HasAssignment=null,bool? PreviousHasAssignment=null);
 public sealed record PortfolioRequest(DateOnly EffectiveDate,string? Reason,DateOnly Cutoff,List<PortfolioMove> Changes,DateOnly? From=null,bool Confirmed=false);
 public sealed record PortfolioReverse(DateOnly EffectiveDate,string Reason);
 public sealed record PortfolioImpact(string Seller,int Previous,int Kept,int Gained,int Lost,int NewCount,decimal Before,decimal Gain,decimal Loss,decimal After);

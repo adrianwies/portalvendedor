@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { Dashboard, NavIcon } from "./Dashboard";
+import { CommercialAnalysis, Dashboard, NavIcon } from "./Dashboard";
 import { OrdersModule } from "./OrdersModule";
 import { ClientsModule, SellersModule, StockModule } from "./EntityModules";
 import { UsersModule } from "./UsersModule";
 import { NotificationBell } from "./NotificationBell";
 import { SettingsModule } from "./SettingsModule";
 import { UnmetDemandReport } from "./UnmetDemandReport";
+import { MonthlySalesTracking } from "./MonthlySalesTracking";
+import { CommercialPortfolio } from "./CommercialPortfolio";
+import { SalesCodeConfiguration } from "./SalesCodeConfiguration";
 import { ToastHost, showToast } from "./Toast";
 const api = async (path: string, init?: RequestInit, silent = false) => {
   const r = await fetch("/api" + path, {
@@ -30,15 +33,32 @@ export function AppShell() {
   const [user, setUser] = useState<any>(),
     [view, setView] = useState("dashboard"),
     [userMenuOpen, setUserMenuOpen] = useState(false),
-    [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+    [mobileMenuOpen, setMobileMenuOpen] = useState(false),
+    [openMenu,setOpenMenu]=useState<"orders"|"commercial"|"admin"|null>(null),
+    [portfolioAccess,setPortfolioAccess]=useState(false),
+    [orderStart,setOrderStart]=useState(0);
   useEffect(() => {
     api("/auth/me", undefined, true)
       .then(setUser)
       .catch(() => {});
   }, []);
+  useEffect(()=>{
+    if(!user)return;
+    fetch("/api/commercial-portfolio/access").then(response=>response.ok?response.json():null)
+      .then(result=>setPortfolioAccess(!!result?.read)).catch(()=>setPortfolioAccess(false));
+  },[user]);
+  useEffect(()=>{
+    const restore=(event:PopStateEvent)=>setView(event.state?.airyView||"dashboard");
+    window.addEventListener("popstate",restore);
+    return()=>window.removeEventListener("popstate",restore);
+  },[]);
   useEffect(() => {
     const close = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMobileMenuOpen(false);
+      if (e.key === "Escape") {
+        setMobileMenuOpen(false);
+        setOpenMenu(null);
+        setUserMenuOpen(false);
+      }
     };
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
@@ -47,6 +67,7 @@ export function AppShell() {
     const outside = (e: MouseEvent) => {
       if (accountRef.current && !accountRef.current.contains(e.target as Node))
         setUserMenuOpen(false);
+      if (!(e.target as Element).closest?.(".nav-group")) setOpenMenu(null);
     };
     const escape = (e: KeyboardEvent) => {
       if (e.key === "Escape") setUserMenuOpen(false);
@@ -97,10 +118,47 @@ export function AppShell() {
         <Login done={setUser} />
       </>
     );
-  const navigateTo = (next: string) => {
+  const navigateTo = (requested: string) => {
+    const next=requested==="new-order"?"orders":requested;
+    setOrderStart(requested==="new-order"?value=>value+1:0);
+    if(next!==view)history.pushState({airyView:next},"");
     setView(next);
     setMobileMenuOpen(false);
+    setOpenMenu(null);
+    setUserMenuOpen(false);
   };
+  const isCommercial=["analysis","tracking","clients","portfolio","sellers","codes","stock"].includes(view);
+  const isAdministration=view==="users"||view.startsWith("admin-");
+  const isAccount=view.startsWith("account-");
+  const orderItems=[
+    {view:"orders",label:"Pedidos"},
+    ...((user.role==="Admin"||user.role==="Seller")?[{view:"unmet-demand",label:"Demanda no atendida"}]:[]),
+  ];
+  const commercialItems=[
+    {view:"analysis",label:"Análisis comercial"},
+    ...((user.role==="Admin"||user.role==="Seller")?[{view:"tracking",label:"Seguimiento mensual"},{view:"clients",label:"Clientes"}]:[]),
+    ...(portfolioAccess?[{view:"portfolio",label:"Distribución de clientes"}]:[]),
+    ...(user.role==="Admin"?[{view:"sellers",label:"Vendedores"},{view:"codes",label:"Códigos y canales comerciales"}]:[]),
+    ...((user.role==="Admin"||user.role==="Seller")?[{view:"stock",label:"Stock"}]:[]),
+  ];
+  const adminItems=[
+    {view:"users",label:"Usuarios y permisos"},
+    {view:"admin-retail",label:"Configuración Retail"},
+    {view:"admin-history",label:"Fuentes e histórico"},
+    {view:"admin-tracking",label:"Diseño del seguimiento"},
+    {view:"admin-integrations",label:"Integraciones"},
+    {view:"admin-maintenance",label:"Respaldos y mantenimiento"},
+  ];
+  const group=(id:"orders"|"commercial"|"admin",label:string,active:boolean,items:{view:string;label:string;hint?:string}[])=><div className={`nav-group ${active?"on":""}`}>
+    <button type="button" className="nav-group-trigger" aria-expanded={openMenu===id} onClick={()=>setOpenMenu(openMenu===id?null:id)}>
+      <NavIcon name={id==="orders"?"orders":id==="commercial"?"layers":"settings"} size={16}/><span>{label}</span><b aria-hidden="true">⌄</b>
+    </button>
+    {openMenu===id&&<div className="nav-group-menu" role="menu" aria-label={label}>
+      {items.map(item=><button type="button" role="menuitem" key={item.view} className={view===item.view?"active":""} onClick={()=>navigateTo(item.view)}>
+        <span>{item.label}</span>{item.hint&&<small>{item.hint}</small>}
+      </button>)}
+    </div>}
+  </div>;
   const logout = () =>
     api("/auth/logout", { method: "POST" }).then(() => location.reload());
   return (
@@ -151,58 +209,9 @@ export function AppShell() {
             <NavIcon name="grid" size={16} />
             <span>Inicio</span>
           </button>
-          <button
-            onClick={() => navigateTo("orders")}
-            className={view === "orders" ? "on" : ""}
-          >
-            <NavIcon name="orders" size={16} />
-            <span>Órdenes de pedido</span>
-          </button>
-          {(user.role === "Admin" || user.role === "Seller") && (
-            <button
-              onClick={() => navigateTo("unmet-demand")}
-              className={view === "unmet-demand" ? "on" : ""}
-            >
-              <NavIcon name="orders" size={16} />
-              <span>Demanda no atendida</span>
-            </button>
-          )}
-          {(user.role === "Admin" || user.role === "Seller") && (
-            <button
-              onClick={() => navigateTo("clients")}
-              className={view === "clients" ? "on" : ""}
-            >
-              <NavIcon name="clients" size={16} />
-              <span>Clientes</span>
-            </button>
-          )}
-          {user.role === "Admin" && (
-            <button
-              onClick={() => navigateTo("sellers")}
-              className={view === "sellers" ? "on" : ""}
-            >
-              <NavIcon name="clients" size={16} />
-              <span>Vendedores</span>
-            </button>
-          )}
-          {user.role === "Admin" && (
-            <button
-              onClick={() => navigateTo("users")}
-              className={view === "users" ? "on" : ""}
-            >
-              <NavIcon name="clients" size={16} />
-              <span>Usuarios</span>
-            </button>
-          )}
-          {(user.role === "Admin" || user.role === "Seller") && (
-            <button
-              onClick={() => navigateTo("stock")}
-              className={view === "stock" ? "on" : ""}
-            >
-              <NavIcon name="stock" size={16} />
-              <span>Stock</span>
-            </button>
-          )}
+          {group("orders","Pedidos",view==="orders"||view==="new-order"||view==="unmet-demand",orderItems)}
+          {commercialItems.length>0&&group("commercial","Comercial",isCommercial,commercialItems)}
+          {user.role==="Admin"&&group("admin","Administración",isAdministration,adminItems)}
         </nav>
         <div className="top-actions">
           <NotificationBell
@@ -218,14 +227,6 @@ export function AppShell() {
               );
             }}
           />
-          <button
-            className={`top-settings ${view === "settings" ? "on" : ""}`}
-            onClick={() => navigateTo("settings")}
-            aria-label="Abrir configuración"
-            title="Configuración"
-          >
-            <NavIcon name="settings" size={20} />
-          </button>
           <div className="account-menu" ref={accountRef}>
             <button
               className="account-trigger"
@@ -281,6 +282,15 @@ export function AppShell() {
                   <b>{user.user}</b>
                   <small>Sesión activa</small>
                 </div>
+                <nav aria-label="Mi cuenta">
+                  <button className={view==="account-profile"?"active":""} onClick={()=>navigateTo("account-profile")}>Mi cuenta</button>
+                  <button className={view==="account-notifications"?"active":""} onClick={()=>navigateTo("account-notifications")}>Notificaciones</button>
+                  <button className={view==="account-devices"?"active":""} onClick={()=>navigateTo("account-devices")}>Dispositivos</button>
+                  <button className={view==="account-appearance"?"active":""} onClick={()=>navigateTo("account-appearance")}>Apariencia</button>
+                  <button className={view==="account-privacy"?"active":""} onClick={()=>navigateTo("account-privacy")}>Privacidad</button>
+                  <button className={view==="account-security"?"active":""} onClick={()=>navigateTo("account-security")}>Seguridad</button>
+                  <button className={view==="account-about"?"active":""} onClick={()=>navigateTo("account-about")}>Acerca de Airy</button>
+                </nav>
                 <button onClick={logout}>Cerrar sesión</button>
               </div>
             )}
@@ -296,22 +306,32 @@ export function AppShell() {
       )}
       <main className="airy-main top-main">
         {view === "dashboard" ? (
-          <Dashboard role={user.role} navigate={navigateTo} />
+          <Dashboard user={user} navigate={navigateTo} onNewOrder={()=>{setOrderStart(value=>value+1);setView("orders")}} />
+        ) : view === "analysis" ? (
+          <CommercialAnalysis role={user.role} navigate={navigateTo} />
         ) : view === "orders" ? (
-          <OrdersModule user={user} />
+          <OrdersModule key={`orders-${orderStart}`} user={user} startOpen={orderStart>0} />
+        ) : view === "tracking" ? (
+          <MonthlySalesTracking />
         ) : view === "clients" ? (
           <ClientsModule role={user.role} />
+        ) : view === "portfolio" ? (
+          <CommercialPortfolio initialSeller={Number(sessionStorage.getItem("airy.portfolio.seller"))||undefined}/>
         ) : view === "sellers" ? (
           <SellersModule />
+        ) : view === "codes" ? (
+          <div className="navigation-module-host"><SalesCodeConfiguration close={()=>navigateTo("dashboard")} saved={()=>{}}/></div>
         ) : view === "users" ? (
-          <UsersModule openPortfolio={sellerId=>{sessionStorage.setItem("airy.portfolio.seller",String(sellerId));navigateTo("settings")}}/>
+          <UsersModule openPortfolio={sellerId=>{sessionStorage.setItem("airy.portfolio.seller",String(sellerId));navigateTo("portfolio")}}/>
         ) : view === "stock" ? (
           <StockModule role={user.role} />
         ) : view === "unmet-demand" ? (
           <UnmetDemandReport />
-        ) : (
-          <SettingsModule user={user} onLogout={logout} navigate={navigateTo} />
-        )}
+        ) : view.startsWith("admin-") && user.role==="Admin" ? (
+          <SettingsModule key={view} user={user} onLogout={logout} navigate={navigateTo} mode="admin" onBack={()=>navigateTo("dashboard")} initialSection={view==="admin-retail"?"parameters":view==="admin-history"?"historical-sales":view==="admin-tracking"?"tracking-layout":view==="admin-integrations"?"integrations":"maintenance"}/>
+        ) : isAccount ? (
+          <SettingsModule key={view} user={user} onLogout={logout} navigate={navigateTo} mode="account" onBack={()=>navigateTo("dashboard")} initialSection={view==="account-profile"?"account":view==="account-notifications"?"notifications":view==="account-devices"?"devices":view==="account-appearance"?"appearance":view==="account-privacy"?"privacy":view==="account-security"?"security":"about"}/>
+        ) : <Dashboard user={user} navigate={navigateTo} onNewOrder={()=>{setOrderStart(value=>value+1);setView("orders")}}/>}
       </main>
     </div>
   );

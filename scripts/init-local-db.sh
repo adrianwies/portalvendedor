@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-SQLCMD=/opt/mssql-tools18/bin/sqlcmd
+SQLCMD="/opt/mssql-tools18/bin/sqlcmd -I"
 SERVER=db
 DATABASE=APLICACION_CONTA_DESARROLLO
 "$SQLCMD" -S "$SERVER" -U sa -P "$LOCAL_DB_PASSWORD" -C -b -d master -Q "IF DB_ID(N'$DATABASE') IS NULL CREATE DATABASE [$DATABASE];"

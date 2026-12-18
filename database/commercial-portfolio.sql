@@ -21,14 +21,45 @@ BEGIN
         ClientId int NOT NULL REFERENCES dbo.Clients(Id),
         PreviousUserId int NULL REFERENCES dbo.Users(Id),
         SellerUserId int NULL REFERENCES dbo.Users(Id),
+        PreviousHasAssignment bit NOT NULL CONSTRAINT DF_Portfolio_PreviousHasAssignment DEFAULT(0),
+        HasAssignment bit NOT NULL CONSTRAINT DF_Portfolio_HasAssignment DEFAULT(1),
         CONSTRAINT PK_PortfolioChanges PRIMARY KEY (OperationId, ClientId),
         CONSTRAINT CK_Portfolio_ActualChange CHECK (
-            ISNULL(PreviousUserId,0) <> ISNULL(SellerUserId,0)
+            PreviousHasAssignment <> HasAssignment OR ISNULL(PreviousUserId,0) <> ISNULL(SellerUserId,0)
         )
     );
     CREATE INDEX IX_Portfolio_Client ON dbo.CommercialPortfolioChanges(ClientId, OperationId DESC)
         INCLUDE (PreviousUserId, SellerUserId);
 END;
+IF COL_LENGTH('dbo.CommercialPortfolioChanges','PreviousHasAssignment') IS NULL
+BEGIN
+    ALTER TABLE dbo.CommercialPortfolioChanges ADD PreviousHasAssignment bit NULL,HasAssignment bit NULL;
+    EXEC sys.sp_executesql N'
+        UPDATE currentChange SET
+            PreviousHasAssignment=CASE WHEN prior.OperationId IS NULL THEN 0 ELSE 1 END,
+            HasAssignment=1
+        FROM dbo.CommercialPortfolioChanges currentChange
+        JOIN dbo.CommercialPortfolioOperations currentOperation ON currentOperation.Id=currentChange.OperationId
+        OUTER APPLY (
+            SELECT TOP (1) previousChange.OperationId
+            FROM dbo.CommercialPortfolioChanges previousChange
+            JOIN dbo.CommercialPortfolioOperations previousOperation ON previousOperation.Id=previousChange.OperationId
+            WHERE previousChange.ClientId=currentChange.ClientId
+              AND (previousOperation.EffectiveDate<currentOperation.EffectiveDate OR
+                  (previousOperation.EffectiveDate=currentOperation.EffectiveDate AND previousOperation.Id<currentOperation.Id))
+            ORDER BY previousOperation.EffectiveDate DESC,previousOperation.Id DESC
+        ) prior;';
+    EXEC sys.sp_executesql N'ALTER TABLE dbo.CommercialPortfolioChanges ALTER COLUMN PreviousHasAssignment bit NOT NULL;
+        ALTER TABLE dbo.CommercialPortfolioChanges ALTER COLUMN HasAssignment bit NOT NULL;
+        ALTER TABLE dbo.CommercialPortfolioChanges ADD CONSTRAINT DF_Portfolio_PreviousHasAssignment DEFAULT(0) FOR PreviousHasAssignment;
+        ALTER TABLE dbo.CommercialPortfolioChanges ADD CONSTRAINT DF_Portfolio_HasAssignment DEFAULT(1) FOR HasAssignment;';
+END;
+GO
+IF EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID('dbo.CommercialPortfolioChanges') AND name='CK_Portfolio_ActualChange')
+    ALTER TABLE dbo.CommercialPortfolioChanges DROP CONSTRAINT CK_Portfolio_ActualChange;
+ALTER TABLE dbo.CommercialPortfolioChanges WITH CHECK ADD CONSTRAINT CK_Portfolio_ActualChange CHECK (
+    PreviousHasAssignment <> HasAssignment OR ISNULL(PreviousUserId,0) <> ISNULL(SellerUserId,0)
+);
 IF OBJECT_ID('dbo.CommercialTrackingClosures','U') IS NULL
 BEGIN
     CREATE TABLE dbo.CommercialTrackingClosures (
@@ -139,7 +170,7 @@ GO
 CREATE OR ALTER FUNCTION dbo.fn_CommercialPortfolio(@asOf date)
 RETURNS TABLE AS RETURN
 WITH effective AS (
-    SELECT d.ClientId,d.OperationId,d.SellerUserId,
+    SELECT d.ClientId,d.OperationId,d.SellerUserId,d.HasAssignment,
         ROW_NUMBER() OVER(PARTITION BY d.ClientId ORDER BY o.EffectiveDate DESC,o.Id DESC) Position
     FROM dbo.CommercialPortfolioChanges d
     JOIN dbo.CommercialPortfolioOperations o ON o.Id=d.OperationId
@@ -152,8 +183,8 @@ WITH effective AS (
     GROUP BY a.ClientCode HAVING COUNT(*)=1
 )
 SELECT c.Id ClientId,c.Code ClientCode,c.Name ClientName,
-    CASE WHEN latest.OperationId IS NOT NULL THEN latest.SellerUserId ELSE baseline.UserId END SellerUserId,
-    latest.OperationId AssignmentOperationId
+    CASE WHEN latest.OperationId IS NOT NULL AND latest.HasAssignment=1 THEN latest.SellerUserId ELSE baseline.UserId END SellerUserId,
+    CASE WHEN latest.HasAssignment=1 THEN latest.OperationId END AssignmentOperationId
 FROM dbo.Clients c
 LEFT JOIN effective latest ON latest.ClientId=c.Id AND latest.Position=1
 LEFT JOIN baseline ON baseline.ClientCode=c.Code;

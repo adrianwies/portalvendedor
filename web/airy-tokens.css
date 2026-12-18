@@ -1,0 +1,57 @@
+/* Airy Design System — fuente única de verdad visual. Basado en Órdenes de pedido. */
+:root{
+  color-scheme:light;
+  --airy-font:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --font-size-2xs:.59375rem;--font-size-xs:.65625rem;--font-size-sm:.71875rem;
+  --font-size-md:.75rem;--font-size-lg:.8125rem;--font-size-xl:1rem;
+  --font-size-title-sm:1.125rem;--font-size-title-mobile:1.1875rem;--font-size-title-md:1.25rem;--font-size-title-lg:1.4375rem;
+  --line-tight:1.2;--line-ui:1.35;--line-body:1.5;
+  --weight-regular:400;--weight-medium:600;--weight-semibold:700;--weight-bold:800;
+  --tracking-eyebrow:.12em;--tracking-title:-.025em;
+
+  --lc-blue:#0879b7;--lc-blue-hover:#066a9f;--lc-blue-active:#055985;
+  --lc-navy:#123a58;--lc-cyan:#0ba3ce;--lc-blue-soft:#e8f4fa;--lc-blue-pale:#f3f8fb;
+  --color-success:#187149;--color-success-bg:#e8f7f0;
+  --color-warning:#9a6508;--color-warning-bg:#fff5dd;
+  --color-danger:#a83d46;--color-danger-bg:#fff0f1;
+  --color-info:#176ca4;--color-info-bg:#eaf5fb;
+  --surface-page:#f4f7fa;--surface:#fff;--surface-subtle:#f7fafc;--surface-raised:#fff;
+  --text-strong:#17324a;--text:#29465b;--text-muted:#6e8290;--text-disabled:#98a7b1;
+  --border:#d8e3e9;--border-subtle:#e8eef2;--overlay:rgba(7,25,46,.62);
+
+  --space-1:.25rem;--space-2:.5rem;--space-3:.75rem;--space-4:1rem;
+  --space-5:1.25rem;--space-6:1.5rem;--space-8:2rem;--space-10:2.5rem;
+  --page-gutter:clamp(1rem,2.35vw,2rem);--page-block:clamp(1rem,2vw,1.75rem);
+  --content-max:94rem;--content-reading:72rem;
+  --control-h-sm:2rem;--control-h:2.5rem;--control-h-lg:2.75rem;
+  --icon-sm:1rem;--icon-md:1.25rem;--icon-lg:1.5rem;
+  --radius-sm:.5rem;--radius-md:.625rem;--radius-lg:.875rem;--radius-xl:1.125rem;--radius-pill:999px;
+  --shadow-sm:0 2px 8px rgba(18,58,88,.055);--shadow-md:0 8px 24px rgba(18,58,88,.09);
+  --shadow-lg:0 24px 64px rgba(7,25,46,.25);--focus-ring:0 0 0 3px rgba(8,121,183,.2);
+  --duration-fast:140ms;--duration:200ms;--ease:cubic-bezier(.2,.8,.2,1);
+  --z-dropdown:120;--z-overlay:150;--z-toast:220;
+  --modal-confirm:28rem;--modal-compact:38rem;--modal-standard:48rem;--modal-wide:70rem;
+
+  /* Compatibilidad con nombres históricos. */
+  --airy-paper:var(--surface);--airy-ink:var(--text-strong);--airy-muted:var(--text-muted);
+  --airy-line:var(--border);--airy-shadow:var(--shadow-sm);--theme-bg:var(--surface-page);
+  --theme-surface:var(--surface);--theme-surface-subtle:var(--surface-subtle);
+  --theme-text:var(--text);--theme-text-strong:var(--text-strong);--theme-muted:var(--text-muted);
+  --theme-border:var(--border);
+}
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --surface-page:#10171c;--surface:#171f24;--surface-subtle:#1d282e;--surface-raised:#202c33;
+  --text-strong:#edf5f8;--text:#d2e0e6;--text-muted:#9fb2bc;--text-disabled:#6e7f87;
+  --border:#34444c;--border-subtle:#29383f;--overlay:rgba(0,0,0,.72);
+  --lc-blue:#38a9df;--lc-blue-hover:#64bce7;--lc-blue-active:#8ecff0;
+  --lc-blue-soft:#1e3846;--lc-blue-pale:#192a33;
+  --color-success:#61c89a;--color-success-bg:#18372c;
+  --color-warning:#f2bd5b;--color-warning-bg:#3b301c;
+  --color-danger:#f08b92;--color-danger-bg:#3d2529;
+  --color-info:#70c3eb;--color-info-bg:#1d3542;
+  --shadow-sm:0 2px 9px rgba(0,0,0,.18);--shadow-md:0 10px 28px rgba(0,0,0,.26);--shadow-lg:0 26px 70px rgba(0,0,0,.48);
+  --focus-ring:0 0 0 3px rgba(56,169,223,.3);
+}
+@media(max-width:48rem){:root{--page-gutter:1rem;--page-block:1rem}}
+@media(prefers-reduced-motion:reduce){:root{--duration-fast:0ms;--duration:0ms}*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
